@@ -26,22 +26,7 @@ export default function Contact() {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    setStatus('sending');
-    // Simulated API Call
-    setTimeout(() => {
-      setStatus('success');
-      setFormData({
-        organisationName: '',
-        name: '',
-        designation: '',
-        email: '',
-        phone: '',
-        participants: '',
-        domain: '',
-        mode: '',
-        requirement: '',
-      });
-    }, 1200);
+    setStatus('unavailable');
   };
 
   return (
@@ -316,22 +301,40 @@ export default function Contact() {
                 />
               </div>
 
+              <div
+                role="status"
+                style={{
+                  background: '#EFF6FF',
+                  border: '1px solid #BFDBFE',
+                  borderRadius: '8px',
+                  padding: '0.75rem 0.9rem',
+                  fontSize: '0.84rem',
+                  color: '#1E3A8A',
+                  lineHeight: 1.5,
+                }}
+              >
+                Online requirement form submission is currently unavailable. Please reach SpoRIC directly via{' '}
+                <a href="mailto:deancc.sporic@vit.ac.in" style={{ fontWeight: 700, color: '#1D4ED8', textDecoration: 'underline' }}>
+                  deancc.sporic@vit.ac.in
+                </a>{' '}
+                or call <strong>044 3993 1196</strong> / <strong>73587 82571</strong>.
+              </div>
+
               <div>
                 <button
                   type="submit"
-                  disabled={status === 'sending'}
+                  disabled
+                  aria-disabled="true"
                   className={styles.submitBtn}
+                  style={{ opacity: 0.6, cursor: 'not-allowed' }}
                 >
-                  <span>{status === 'sending' ? 'Submitting...' : 'Submit Requirement'}</span>
-                  <svg className={styles.btnArrow} width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path d="M4.167 10h11.666M10.833 5l5 5-5 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                  <span>Online Submission Unavailable</span>
                 </button>
               </div>
 
-              {status === 'success' && (
-                <div className={styles.successMsg}>
-                  ✓ Requirement submitted successfully. We will contact you shortly!
+              {status === 'unavailable' && (
+                <div style={{ fontSize: '0.82rem', color: '#991B1B', fontWeight: 600 }}>
+                  Enquiry was not sent. Please use the verified SpoRIC email or phone numbers shown on this panel.
                 </div>
               )}
             </form>

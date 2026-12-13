@@ -17,10 +17,10 @@ dist-ssr
 build
 
 # Environment files
-.env.development.local
-.env.test.local
-.env.production.local
+!.env.example
 server/.env
+server/.env.*
+!server/.env.example
 
 # Database & Uploads
 *.db
@@ -39,3 +39,4 @@ server/uploads/*
 *.njsproj
 *.sln
 *.sw?
+config.bat

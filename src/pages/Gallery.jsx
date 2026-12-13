@@ -1,8 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getAllGalleryItems, GALLERY_CATEGORIES, matchesCategory, galleryPhotos, galleryCategories } from '../data/galleryData';
-import api from '../services/api';
-import galleryService from '../services/galleryService';
 import GalleryCard from '../components/GalleryCard';
 import styles from './Gallery.module.css';
 
@@ -11,34 +9,15 @@ export default function Gallery() {
   const [lightboxIndex, setLightboxIndex] = useState(null);
   const [photos, setPhotos] = useState(getAllGalleryItems() || galleryPhotos || []);
 
-  const loadPhotos = useCallback(async () => {
-    try {
-      const localPhotos = getAllGalleryItems();
-      if (localPhotos && localPhotos.length > 0) {
-        setPhotos(localPhotos);
-      }
-
-      // Try api.getGallery first (supports categories & cloud sync)
-      const res = await api.getGallery(activeCategory);
-      if (res?.data && Array.isArray(res.data) && res.data.length > 0) {
-        setPhotos(res.data);
-        return;
-      }
-
-      // Fallback to galleryService
-      const servicePhotos = await galleryService.getGalleryPhotos();
-      if (Array.isArray(servicePhotos) && servicePhotos.length > 0) {
-        setPhotos(servicePhotos);
-      }
-    } catch {
-      setPhotos(getAllGalleryItems() || galleryPhotos);
-    }
-  }, [activeCategory]);
+  const loadPhotos = useCallback(() => {
+    const localPhotos = getAllGalleryItems();
+    setPhotos(localPhotos && localPhotos.length > 0 ? localPhotos : galleryPhotos || []);
+  }, []);
 
   useEffect(() => {
     loadPhotos();
 
-    // Listen for storage events across tabs or local saves
+    // Listen for storage events across tabs
     const handleStorage = () => loadPhotos();
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);

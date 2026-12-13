@@ -1,8 +1,27 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import styles from './Login.module.css';
 import Particles, { ParticlesProvider } from '@tsparticles/react';
 import { loadSlim } from '@tsparticles/slim';
+import { useAuth } from '../hooks/useAuth';
+
+const BLOCKED_POST_AUTH_PATHS = new Set(['/register', '/apply', '/enroll', '/enrol']);
+
+function getSafeRedirectPath(rawRedirect) {
+  if (typeof rawRedirect !== 'string') return '';
+  const trimmed = rawRedirect.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '';
+  try {
+    const parsed = new URL(trimmed, 'http://localhost');
+    if (parsed.origin !== 'http://localhost') return '';
+    if (BLOCKED_POST_AUTH_PATHS.has(parsed.pathname.toLowerCase())) {
+      return '';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '';
+  }
+}
 
 const loginParticlesOptions = {
   fullScreen: { enable: false },
@@ -22,7 +41,6 @@ const loginParticlesOptions = {
   },
   detectRetina: true,
 };
-import api from '../services/api';
 
 // Standard designation options
 const DESIGNATION_OPTIONS = [
@@ -53,11 +71,12 @@ const INDUSTRY_SECTOR_OPTIONS = [
 export default function Login() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { user, isAuthenticated, isInitializing, sendOtp, verifyOtp, register, loginWithPassword, loginWithOtp } = useAuth();
 
   // Role query param: 'admin' or 'student_corporate' (default)
   const initialRole = searchParams.get('role') === 'admin' ? 'admin' : 'student_corporate';
   const initialTab = searchParams.get('mode') === 'register' ? 'register' : 'login';
-  const redirectTo = searchParams.get('redirect') || '';
+  const redirectTo = getSafeRedirectPath(searchParams.get('redirect'));
 
   // Account Type Selection: 'student_corporate' | 'admin'
   const [accountType, setAccountType] = useState(initialRole);
@@ -65,11 +84,13 @@ export default function Login() {
   // Student/Corporate Sub-mode: 'login' | 'register'
   const [subMode, setSubMode] = useState(initialTab);
 
-  // Returning User Login State (Passwordless UI)
+  // Student/Corporate Login State (Password or OTP)
+  const [studentAuthMode, setStudentAuthMode] = useState('password'); // 'password' | 'otp'
   const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [deviceVerificationRequired, setDeviceVerificationRequired] = useState(false);
   const [loginOtp, setLoginOtp] = useState('');
-  const [loginOtpPreview, setLoginOtpPreview] = useState('');
+  const [loginOtpToken, setLoginOtpToken] = useState('');
 
   // Registration Multi-Step: 1 (Email) -> 2 (Password) -> 3 (OTP) -> 4 (Profile)
   const [regStep, setRegStep] = useState(1);
@@ -77,7 +98,8 @@ export default function Login() {
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [regOtp, setRegOtp] = useState('');
-  const [regOtpPreview, setRegOtpPreview] = useState('');
+  const [regOtpToken, setRegOtpToken] = useState('');
+  const [emailVerificationToken, setEmailVerificationToken] = useState('');
   const [regFullName, setRegFullName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regDesignation, setRegDesignation] = useState('Senior Manager / Director');
@@ -91,7 +113,7 @@ export default function Login() {
   const [adminPassword, setAdminPassword] = useState('');
   const [adminOtp, setAdminOtp] = useState('');
   const [adminOtpSent, setAdminOtpSent] = useState(false);
-  const [adminOtpPreview, setAdminOtpPreview] = useState('');
+  const [adminOtpToken, setAdminOtpToken] = useState('');
 
   // Feedback & Timer
   const [timer, setTimer] = useState(0);
@@ -99,20 +121,20 @@ export default function Login() {
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
 
-  // Check if current device already has a stored active session
+  // Synchronize URL query parameters when switching between Login and Apply / Register links
   useEffect(() => {
-    const stored = localStorage.getItem('sporic_user');
-    if (stored) {
-      try {
-        const u = JSON.parse(stored);
-        if (u?.email && !loginEmail) {
-          setLoginEmail(u.email);
-        }
-      } catch {
-        // ignore
-      }
-    }
-  }, []);
+    setAccountType(initialRole);
+    setSubMode(initialTab);
+    setError('');
+    setInfoMessage('');
+  }, [initialRole, initialTab]);
+
+  // Redirect already-authenticated users away from login (unless switching to Admin auth as a non-admin)
+  useEffect(() => {
+    if (isInitializing || !isAuthenticated || !user) return;
+    if (initialRole === 'admin' && user.role !== 'ADMIN') return;
+    navigate(redirectTo || '/dashboard', { replace: true });
+  }, [isInitializing, isAuthenticated, user, initialRole, redirectTo, navigate]);
 
   // Cooldown countdown timer
   useEffect(() => {
@@ -127,13 +149,21 @@ export default function Login() {
     setError('');
     setInfoMessage('');
     setDeviceVerificationRequired(false);
+    setLoginPassword('');
+    setLoginOtp('');
+    setLoginOtpToken('');
+    setAdminPassword('');
+    setAdminOtpSent(false);
+    setAdminOtp('');
+    setAdminOtpToken('');
+    setTimer(0);
     setSubMode('login');
     setRegStep(1);
   };
 
-  // Password validation rules
+  // Password validation rules (matches backend RegisterRequest: 8-128 chars, upper, lower, digit)
   const passwordRules = {
-    hasLength: regPassword.length >= 8,
+    hasLength: regPassword.length >= 8 && regPassword.length <= 128,
     hasUpper: /[A-Z]/.test(regPassword),
     hasLower: /[a-z]/.test(regPassword),
     hasNumber: /[0-9]/.test(regPassword),
@@ -145,145 +175,92 @@ export default function Login() {
     passwordRules.hasNumber;
 
   // ====================================================
-  // 1. STUDENT & CORPORATE: RETURNING USER (PASSWORDLESS UI)
+  // 1A. STUDENT & CORPORATE: PASSWORD SIGN IN (POST /auth/login)
+  // ====================================================
+  const handleStudentPasswordLogin = async (e) => {
+    e.preventDefault();
+    if (loading) return;
+
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 255) {
+      return setError('Please enter a valid registered email address.');
+    }
+    if (!loginPassword) {
+      return setError('Please enter your password.');
+    }
+
+    setLoading(true);
+    setError('');
+    setInfoMessage('Signing in to your portal...');
+
+    try {
+      const data = await loginWithPassword(cleanEmail, loginPassword, 'STUDENT');
+      setLoginPassword('');
+      setLoading(false);
+      setInfoMessage(`✓ Welcome back, ${data.user?.fullName || data.user?.name || 'Learner'}!`);
+      navigate(redirectTo || '/dashboard');
+    } catch (err) {
+      setLoading(false);
+      setInfoMessage('');
+      setError(err.message || 'Sign in failed. Please check your credentials and try again.');
+    }
+  };
+
+  // ====================================================
+  // 1B. STUDENT & CORPORATE: OTP SIGN IN (POST /auth/send-otp -> POST /auth/login-otp)
   // ====================================================
   const handleStudentCorporateLogin = async (e) => {
     e.preventDefault();
+    if (loading || (deviceVerificationRequired && timer > 0)) return;
+
     const cleanEmail = loginEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 255) {
       return setError('Please enter a valid registered email address.');
     }
 
     setLoading(true);
     setError('');
-    setInfoMessage('Recognizing your account...');
+    setInfoMessage(`Requesting verification code for ${cleanEmail}...`);
 
     try {
-      // 1. Check if the user already has a valid active authenticated session on this browser
-      const stored = localStorage.getItem('sporic_user');
-      let currentUser = null;
-      if (stored) {
-        try {
-          currentUser = JSON.parse(stored);
-        } catch {
-          currentUser = null;
-        }
-      }
-
-      const registeredUsers = JSON.parse(localStorage.getItem('sporic_registered_users') || '[]');
-      const userRecord = registeredUsers.find((u) => u.email === cleanEmail);
-
-      // If active session matches this email OR registered user on this device
-      if ((currentUser && currentUser.email === cleanEmail) || userRecord) {
-        const profile = userRecord || currentUser;
-        const userSession = {
-          ...profile,
-          lastLoginAt: new Date().toISOString(),
-        };
-        delete userSession.password; // Do not expose password in active session
-
-        localStorage.setItem('sporic_user', JSON.stringify(userSession));
-        setInfoMessage(`✓ Welcome back, ${userSession.fullName || userSession.name || 'Learner'}! Loading portal...`);
-
-        setTimeout(() => {
-          setLoading(false);
-          if (redirectTo) {
-            navigate(redirectTo);
-          } else if (!userSession.phone || !userSession.designation) {
-            navigate('/profile');
-          } else {
-            navigate('/courses');
-          }
-        }, 500);
-        return;
-      }
-
-      // 2. If completely unauthenticated device and user is not in local storage:
-      // Verify account existence first
-      const checkRes = await api.checkEmailExists(cleanEmail);
-      if (!checkRes.exists && registeredUsers.length > 0 && !userRecord) {
-        setLoading(false);
-        setInfoMessage('');
-        setError('No account found with this email address. Please create a new account.');
-        return;
-      }
-
-      // Send 1-time device verification code to protect account
-      const otpRes = await api.sendOtp(cleanEmail, 'LOGIN');
+      const otpRes = await sendOtp(cleanEmail, 'LOGIN');
+      setLoginOtpToken(otpRes?.otpToken || '');
+      setLoginOtp('');
       setLoading(false);
       setDeviceVerificationRequired(true);
       setTimer(60);
       setInfoMessage(
-        otpRes.otpPreview
-          ? `✓ Verification code dispatched to ${cleanEmail} (Test Code: ${otpRes.otpPreview})`
-          : `✓ A 6-digit verification code was sent to ${cleanEmail} to verify your session.`
+        `If an eligible account exists for ${cleanEmail}, a 6-digit verification code has been sent.`
       );
-      if (otpRes.otpPreview) {
-        setLoginOtpPreview(otpRes.otpPreview);
-      }
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
-      setError(err.message || 'Unable to sign in. Please check your email.');
+      setError(err.message || 'Unable to request verification code. Please try again.');
     }
   };
 
-  // Step for verifying 1-time code on unauthenticated browser
+  // Step for verifying 1-time login code with POST /auth/login-otp (expectedRole: STUDENT)
   const handleVerifyDeviceOtp = async (e) => {
     e.preventDefault();
+    if (loading) return;
+
     const cleanEmail = loginEmail.trim().toLowerCase();
-    if (!loginOtp.trim() || loginOtp.trim().length < 6) {
+    const cleanOtp = loginOtp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
       return setError('Please enter the 6-digit verification code.');
     }
 
     setLoading(true);
     setError('');
-    setInfoMessage('Verifying session...');
+    setInfoMessage('Verifying your sign-in code...');
 
     try {
-      await api.verifyOtp(cleanEmail, loginOtp.trim(), 'LOGIN');
-
-      // Fetch or restore profile
-      const registeredUsers = JSON.parse(localStorage.getItem('sporic_registered_users') || '[]');
-      let userProfile = registeredUsers.find((u) => u.email === cleanEmail);
-
-      if (!userProfile) {
-        const userName = cleanEmail.split('@')[0].replace(/[\._]/g, ' ');
-        const formattedName = userName.charAt(0).toUpperCase() + userName.slice(1);
-        userProfile = {
-          id: 'usr_' + Date.now(),
-          email: cleanEmail,
-          fullName: formattedName,
-          name: formattedName,
-          phone: '+91 99403 51232',
-          designation: 'Corporate Executive',
-          organization: 'Corporate Partner',
-          company: 'Corporate Partner',
-          industrySector: 'Automotive & Manufacturing',
-          role: 'STUDENT',
-          emailVerified: true,
-          accountStatus: 'ACTIVE',
-        };
-        registeredUsers.push(userProfile);
-        localStorage.setItem('sporic_registered_users', JSON.stringify(registeredUsers));
-      }
-
-      const userSession = {
-        ...userProfile,
-        lastLoginAt: new Date().toISOString(),
-      };
-      delete userSession.password;
-      localStorage.setItem('sporic_user', JSON.stringify(userSession));
-
-      setInfoMessage(`✓ Verified! Welcome back, ${userSession.fullName || userSession.name}!`);
-      setTimeout(() => {
-        setLoading(false);
-        if (redirectTo) {
-          navigate(redirectTo);
-        } else {
-          navigate('/courses');
-        }
-      }, 500);
+      const data = await loginWithOtp(cleanEmail, cleanOtp, 'STUDENT', loginOtpToken);
+      setLoginOtp('');
+      setLoginOtpToken('');
+      setLoading(false);
+      setInfoMessage(`✓ Welcome back, ${data.user?.fullName || data.user?.name || 'Learner'}!`);
+      navigate(redirectTo || '/dashboard');
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
@@ -294,44 +271,33 @@ export default function Login() {
   // ====================================================
   // 2. STUDENT & CORPORATE: REGISTRATION STEP 1 (EMAIL)
   // ====================================================
-  const handleRegStep1Email = async (e) => {
+  const handleRegStep1Email = (e) => {
     e.preventDefault();
+    if (loading) return;
+
     const cleanEmail = regEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@') || !cleanEmail.includes('.')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 255) {
       return setError('Please enter a valid email address.');
     }
 
-    setLoading(true);
+    setRegEmail(cleanEmail);
     setError('');
-    setInfoMessage('Checking email availability...');
-
-    try {
-      const checkRes = await api.checkEmailExists(cleanEmail);
-      setLoading(false);
-      setInfoMessage('');
-
-      if (checkRes.exists) {
-        return setError(
-          'An account already exists with this email address. Please sign in.'
-        );
-      }
-
-      // Email is unique -> Proceed to Step 2 (Password creation)
-      setRegStep(2);
-    } catch {
-      setLoading(false);
-      setInfoMessage('');
-      setRegStep(2);
-    }
+    setInfoMessage('');
+    setRegOtp('');
+    setRegOtpToken('');
+    setEmailVerificationToken('');
+    setRegStep(2);
   };
 
   // ====================================================
-  // 3. STUDENT & CORPORATE: REGISTRATION STEP 2 (PASSWORD)
+  // 3. STUDENT & CORPORATE: REGISTRATION STEP 2 (PASSWORD -> SEND REGISTER OTP)
   // ====================================================
   const handleRegStep2Password = async (e) => {
     e.preventDefault();
+    if (loading) return;
+
     if (!isPasswordValid) {
-      return setError('Please meet all the required password security criteria.');
+      return setError('Please meet all the required password security criteria (8–128 characters).');
     }
     if (regPassword !== regConfirmPassword) {
       return setError('Passwords do not match. Please re-confirm your password.');
@@ -342,18 +308,15 @@ export default function Login() {
     setInfoMessage(`Sending verification code to ${regEmail}...`);
 
     try {
-      const otpRes = await api.sendOtp(regEmail, 'REGISTER');
+      const otpRes = await sendOtp(regEmail, 'REGISTER');
+      setRegOtpToken(otpRes?.otpToken || '');
+      setRegOtp('');
       setLoading(false);
       setInfoMessage(
-        otpRes.otpPreview
-          ? `✓ 6-digit verification code sent to ${regEmail} (Test Code: ${otpRes.otpPreview})`
-          : `✓ 6-digit verification code sent to ${regEmail}`
+        `✓ If ${regEmail} is eligible for registration, a 6-digit verification code has been sent.`
       );
-      if (otpRes.otpPreview) {
-        setRegOtpPreview(otpRes.otpPreview);
-      }
       setTimer(60);
-      setRegStep(3); // Proceed to OTP verification step
+      setRegStep(3);
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
@@ -362,11 +325,14 @@ export default function Login() {
   };
 
   // ====================================================
-  // 4. STUDENT & CORPORATE: REGISTRATION STEP 3 (OTP)
+  // 4. STUDENT & CORPORATE: REGISTRATION STEP 3 (VERIFY OTP -> emailVerificationToken)
   // ====================================================
   const handleRegStep3Otp = async (e) => {
     e.preventDefault();
-    if (!regOtp.trim() || regOtp.trim().length < 6) {
+    if (loading) return;
+
+    const cleanOtp = regOtp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
       return setError('Please enter the complete 6-digit verification code.');
     }
 
@@ -375,10 +341,15 @@ export default function Login() {
     setInfoMessage('Verifying email code...');
 
     try {
-      await api.verifyOtp(regEmail, regOtp.trim(), 'REGISTER');
+      const verifiedRes = await verifyOtp(regEmail, cleanOtp, 'REGISTER', regOtpToken);
+      if (!verifiedRes?.verified || !verifiedRes?.emailVerificationToken) {
+        throw new Error('Email verification could not be completed. Please request a new code.');
+      }
+      setEmailVerificationToken(verifiedRes.emailVerificationToken);
+      setRegOtp('');
       setLoading(false);
       setInfoMessage('✓ Email verified! Please complete your profile details.');
-      setRegStep(4); // Proceed to Profile details
+      setRegStep(4);
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
@@ -387,98 +358,104 @@ export default function Login() {
   };
 
   const handleResendRegOtp = async () => {
-    if (timer > 0) return;
+    if (timer > 0 || loading) return;
+    setLoading(true);
     setError('');
     setInfoMessage(`Resending verification code to ${regEmail}...`);
 
     try {
-      const otpRes = await api.sendOtp(regEmail, 'REGISTER');
+      const otpRes = await sendOtp(regEmail, 'REGISTER');
+      setRegOtpToken(otpRes?.otpToken || '');
       setTimer(60);
-      setInfoMessage(
-        otpRes.otpPreview
-          ? `✓ New verification code sent to ${regEmail} (Test Code: ${otpRes.otpPreview})`
-          : `✓ New verification code sent to ${regEmail}`
-      );
-      if (otpRes.otpPreview) {
-        setRegOtpPreview(otpRes.otpPreview);
-      }
+      setLoading(false);
+      setInfoMessage(`✓ New verification code requested for ${regEmail}.`);
     } catch (err) {
+      setLoading(false);
+      setInfoMessage('');
       setError(err.message || 'Could not resend OTP. Please wait and try again.');
     }
   };
 
   // ====================================================
-  // 5. STUDENT & CORPORATE: REGISTRATION STEP 4 (PROFILE)
+  // 5. STUDENT & CORPORATE: REGISTRATION STEP 4 (PROFILE -> POST /auth/register)
   // ====================================================
   const handleRegStep4Profile = async (e) => {
     e.preventDefault();
-    if (!regFullName.trim()) return setError('Please enter your full name.');
-    if (!regPhone.trim()) return setError('Please enter your contact phone number.');
+    if (loading) return;
+
+    const cleanFullName = regFullName.trim();
+    const cleanPhone = regPhone.trim().replace(/[\s()-]/g, '');
+
+    if (!cleanFullName || cleanFullName.length > 150) {
+      return setError('Please enter your full name (up to 150 characters).');
+    }
+    if (!/^\+?[1-9]\d{7,14}$/.test(cleanPhone) || cleanPhone.length > 20) {
+      return setError('Please enter a valid phone number (8–15 digits, optionally prefixed with +).');
+    }
+    if (!emailVerificationToken) {
+      return setError('Email verification expired. Please return to the verification step.');
+    }
 
     const finalDesignation =
       regDesignation === 'Other'
-        ? regCustomDesignation.trim() || 'Professional'
+        ? regCustomDesignation.trim() || null
         : regDesignation;
 
     setLoading(true);
     setError('');
-    setInfoMessage('Creating your verified account and saving profile...');
+    setInfoMessage('Creating your verified account...');
 
     try {
       const registrationPayload = {
         email: regEmail.trim().toLowerCase(),
         password: regPassword,
-        fullName: regFullName.trim(),
-        phone: regPhone.trim(),
+        fullName: cleanFullName,
+        phone: cleanPhone,
         designation: finalDesignation,
-        organization: regCompany.trim() || 'Individual / Organization',
-        company: regCompany.trim() || 'Individual / Organization',
-        industrySector: regIndustry,
-        role: 'STUDENT',
-        emailVerified: true,
+        organization: regCompany.trim() || null,
+        industrySector: regIndustry || null,
+        emailVerificationToken,
       };
 
-      await api.register(registrationPayload);
-      setInfoMessage('✓ Account created successfully! Redirecting...');
-
-      setTimeout(() => {
-        setLoading(false);
-        if (redirectTo) {
-          navigate(redirectTo);
-        } else {
-          navigate('/courses');
-        }
-      }, 600);
+      await register(registrationPayload);
+      setRegPassword('');
+      setRegConfirmPassword('');
+      setEmailVerificationToken('');
+      setRegOtpToken('');
+      setLoading(false);
+      setInfoMessage('✓ Account created successfully!');
+      navigate(redirectTo || '/dashboard');
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
-      setError(err.message || 'Registration failed. Please try again.');
+      setError(err.message || 'Registration failed. Please check your details and try again.');
     }
   };
 
   // ====================================================
-  // 6. ADMIN AUTHENTICATION
+  // 6. ADMIN AUTHENTICATION (POST /auth/login & POST /auth/login-otp)
   // ====================================================
   const handleAdminPasswordLogin = async (e) => {
     e.preventDefault();
-    if (!adminEmail.trim() || !adminPassword) {
+    if (loading) return;
+
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    if (!cleanEmail || !adminPassword) {
       return setError('Please enter administrator email and password.');
     }
 
     setLoading(true);
     setError('');
-    setInfoMessage('Verifying administrative access clearance...');
+    setInfoMessage('Verifying administrative credentials...');
 
     try {
-      const data = await api.login(adminEmail, adminPassword, 'ADMIN');
+      const data = await loginWithPassword(cleanEmail, adminPassword, 'ADMIN');
       if (data.user?.role !== 'ADMIN') {
         throw new Error('Account does not possess Administrator clearance.');
       }
-      setInfoMessage('✓ Administrative clearance verified. Opening Dashboard...');
-      setTimeout(() => {
-        setLoading(false);
-        navigate('/dashboard');
-      }, 600);
+      setAdminPassword('');
+      setLoading(false);
+      navigate(redirectTo || '/dashboard');
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
@@ -488,34 +465,39 @@ export default function Login() {
 
   const handleAdminSendOtp = async (e) => {
     e.preventDefault();
-    if (!adminEmail.trim()) return setError('Please enter administrator email.');
+    if (loading || timer > 0) return;
+
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    if (!cleanEmail) return setError('Please enter administrator email.');
 
     setLoading(true);
     setError('');
     setInfoMessage('Sending Administrator security code...');
 
     try {
-      const data = await api.sendOtp(adminEmail, 'ADMIN_LOGIN');
+      const res = await sendOtp(cleanEmail, 'ADMIN_LOGIN');
+      setAdminOtpToken(res?.otpToken || '');
+      setAdminOtp('');
       setLoading(false);
       setAdminOtpSent(true);
       setTimer(60);
       setInfoMessage(
-        data.otpPreview
-          ? `✓ Code sent to ${adminEmail} (Test Code: ${data.otpPreview})`
-          : `✓ Code sent to ${adminEmail}`
+        `If ${cleanEmail} has Administrator clearance, a 6-digit security code has been sent.`
       );
-      if (data.otpPreview) {
-        setAdminOtpPreview(data.otpPreview);
-      }
     } catch (err) {
       setLoading(false);
+      setInfoMessage('');
       setError(err.message || 'Failed to dispatch security code.');
     }
   };
 
   const handleAdminOtpLogin = async (e) => {
     e.preventDefault();
-    if (!adminEmail.trim() || !adminOtp.trim()) {
+    if (loading) return;
+
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    const cleanOtp = adminOtp.trim();
+    if (!cleanEmail || !/^\d{6}$/.test(cleanOtp)) {
       return setError('Please enter both administrator email and the 6-digit OTP.');
     }
 
@@ -524,15 +506,14 @@ export default function Login() {
     setInfoMessage('Verifying Administrative OTP clearance...');
 
     try {
-      const data = await api.loginWithOtp(adminEmail, adminOtp.trim(), 'ADMIN');
+      const data = await loginWithOtp(cleanEmail, cleanOtp, 'ADMIN', adminOtpToken);
       if (data.user?.role !== 'ADMIN') {
         throw new Error('Account lacks Administrator clearance.');
       }
-      setInfoMessage('✓ Administrative clearance verified. Opening Dashboard...');
-      setTimeout(() => {
-        setLoading(false);
-        navigate('/dashboard');
-      }, 600);
+      setAdminOtp('');
+      setAdminOtpToken('');
+      setLoading(false);
+      navigate(redirectTo || '/dashboard');
     } catch (err) {
       setLoading(false);
       setInfoMessage('');
@@ -642,6 +623,10 @@ export default function Login() {
                       setError('');
                       setInfoMessage('');
                       setDeviceVerificationRequired(false);
+                      setLoginPassword('');
+                      setLoginOtp('');
+                      setLoginOtpToken('');
+                      setTimer(0);
                     }}
                   >
                     Sign In
@@ -655,6 +640,11 @@ export default function Login() {
                       setSubMode('register');
                       setError('');
                       setInfoMessage('');
+                      setDeviceVerificationRequired(false);
+                      setLoginPassword('');
+                      setLoginOtp('');
+                      setLoginOtpToken('');
+                      setTimer(0);
                       setRegStep(1);
                     }}
                   >
@@ -663,11 +653,102 @@ export default function Login() {
                 </div>
 
                 {/* ----------------------------------------------------
-                    1. RETURNING USER: EMAIL ONLY (PASSWORDLESS SIGN IN)
+                    1. RETURNING USER: PASSWORD OR OTP SIGN IN
                    ---------------------------------------------------- */}
                 {subMode === 'login' && (
                   <div>
-                    {!deviceVerificationRequired ? (
+                    <div className={styles.modeTabs} style={{ marginBottom: '1.25rem' }}>
+                      <button
+                        type="button"
+                        className={`${styles.modeTabBtn} ${studentAuthMode === 'password' ? styles.modeTabBtnActive : ''}`}
+                        onClick={() => {
+                          setStudentAuthMode('password');
+                          setError('');
+                          setInfoMessage('');
+                          setDeviceVerificationRequired(false);
+                          setLoginPassword('');
+                          setLoginOtp('');
+                          setLoginOtpToken('');
+                          setTimer(0);
+                        }}
+                      >
+                        Password Sign In
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.modeTabBtn} ${studentAuthMode === 'otp' ? styles.modeTabBtnActive : ''}`}
+                        onClick={() => {
+                          setStudentAuthMode('otp');
+                          setError('');
+                          setInfoMessage('');
+                          setDeviceVerificationRequired(false);
+                          setLoginPassword('');
+                          setLoginOtp('');
+                          setLoginOtpToken('');
+                          setTimer(0);
+                        }}
+                      >
+                        OTP Sign In
+                      </button>
+                    </div>
+
+                    {studentAuthMode === 'password' ? (
+                      <form onSubmit={handleStudentPasswordLogin} className={styles.form}>
+                        <div className={styles.formGroup}>
+                          <label className={styles.label}>EMAIL ADDRESS *</label>
+                          <input
+                            type="email"
+                            required
+                            placeholder="Enter your registered email"
+                            value={loginEmail}
+                            onChange={(e) => setLoginEmail(e.target.value)}
+                            className={styles.input}
+                            autoComplete="email"
+                            autoFocus
+                          />
+                        </div>
+
+                        <div className={styles.formGroup}>
+                          <label className={styles.label}>PASSWORD *</label>
+                          <input
+                            type="password"
+                            required
+                            placeholder="Enter your account password"
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            className={styles.input}
+                            autoComplete="current-password"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          className="btn btn-primary"
+                          style={{ width: '100%', padding: '0.85rem', fontWeight: 800, marginTop: '0.5rem' }}
+                          disabled={loading}
+                        >
+                          {loading ? 'Signing In...' : 'Sign In to Portal →'}
+                        </button>
+
+                        <div className={styles.switchPrompt}>
+                          New to VIT-TEC SpoRIC?{' '}
+                          <button
+                            type="button"
+                            className={styles.textLink}
+                            onClick={() => {
+                              setSubMode('register');
+                              setRegEmail(loginEmail);
+                              setRegStep(1);
+                              setLoginPassword('');
+                              setError('');
+                              setInfoMessage('');
+                            }}
+                          >
+                            Create an Account
+                          </button>
+                        </div>
+                      </form>
+                    ) : !deviceVerificationRequired ? (
                       <form onSubmit={handleStudentCorporateLogin} className={styles.form}>
                         <div className={styles.formGroup}>
                           <label className={styles.label}>EMAIL ADDRESS *</label>
@@ -682,7 +763,7 @@ export default function Login() {
                             autoFocus
                           />
                           <span className={styles.hint}>
-                            Your profile and courses will be loaded automatically.
+                            We will send a 6-digit one-time verification code to your email.
                           </span>
                         </div>
 
@@ -692,7 +773,7 @@ export default function Login() {
                           style={{ width: '100%', padding: '0.85rem', fontWeight: 800, marginTop: '0.5rem' }}
                           disabled={loading}
                         >
-                          {loading ? 'Recognizing Account...' : 'Continue / Enter Portal →'}
+                          {loading ? 'Sending Code...' : 'Send Sign-In OTP →'}
                         </button>
 
                         <div className={styles.switchPrompt}>
@@ -705,6 +786,7 @@ export default function Login() {
                               setRegEmail(loginEmail);
                               setRegStep(1);
                               setError('');
+                              setInfoMessage('');
                             }}
                           >
                             Create an Account
@@ -762,7 +844,7 @@ export default function Login() {
                             type="button"
                             className={styles.resendBtn}
                             onClick={handleStudentCorporateLogin}
-                            disabled={timer > 0}
+                            disabled={timer > 0 || loading}
                           >
                             {timer > 0 ? `Resend Code in ${timer}s` : 'Resend Code'}
                           </button>
@@ -971,7 +1053,7 @@ export default function Login() {
                             type="button"
                             className={styles.resendBtn}
                             onClick={handleResendRegOtp}
-                            disabled={timer > 0}
+                            disabled={timer > 0 || loading}
                           >
                             {timer > 0 ? `Resend Code in ${timer}s` : 'Resend OTP'}
                           </button>
@@ -1225,7 +1307,7 @@ export default function Login() {
                           type="button"
                           className={styles.resendBtn}
                           onClick={handleAdminSendOtp}
-                          disabled={timer > 0}
+                          disabled={timer > 0 || loading}
                         >
                           {timer > 0 ? `Resend Code in ${timer}s` : 'Resend Code'}
                         </button>

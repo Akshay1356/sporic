@@ -2,18 +2,19 @@ import { useRef, useState, useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion, useInView } from 'framer-motion';
 import styles from './Domains.module.css';
-import { searchCourses } from '../data/courses';
+import { COURSE_DOMAINS, filterPublicCourses } from '../services/courseService';
+import { useCourses } from '../hooks/useCourses';
 
 const domainsData = [
   {
     id: 'technology',
+    domainKey: COURSE_DOMAINS.TECHNOLOGY,
     title: 'Technology',
     path: '/technology',
     bgImage: '/gallery/technology-bg.jpg',
     description:
       'Cutting-edge technical competencies across Industry 4.0, Electric Vehicles, AI & Machine Learning, Cloud Architecture, Cyber Security, and Advanced Manufacturing.',
     highlights: ['Industry 4.0', 'EV Tech', 'AI & ML', 'Cyber Security', 'Cloud & IoT'],
-    badge: '60+ Courses',
     ctaText: 'See more...',
     icon: (
       <svg
@@ -41,13 +42,13 @@ const domainsData = [
   },
   {
     id: 'management',
+    domainKey: COURSE_DOMAINS.MANAGEMENT,
     title: 'Management',
     path: '/management',
     bgImage: '/gallery/management-bg.jpg',
     description:
       'Executive management, agile operations, digital supply chain, corporate finance, and data-driven business strategy designed for enterprise leaders.',
     highlights: ['Operations', 'Finance', 'Marketing', 'Data Analytics', 'Agile Strategy'],
-    badge: '20+ Courses',
     ctaText: 'See more...',
     icon: (
       <svg
@@ -71,13 +72,13 @@ const domainsData = [
   },
   {
     id: 'leadership',
+    domainKey: COURSE_DOMAINS.LEADERSHIP,
     title: 'Leadership & Personality',
     path: '/personality',
     bgImage: '/gallery/leadership-bg.jpg',
     description:
       'Strategic leadership, cross-functional communication, organizational resilience, change management, and executive presence for high-impact teams.',
     highlights: ['Executive Presence', 'Resilience', 'Communication', 'Team Dynamics'],
-    badge: '15+ Courses',
     ctaText: 'See more...',
     icon: (
       <svg
@@ -112,12 +113,33 @@ export default function Domains() {
   const searchRef = useRef(null);
   const searchInputRef = useRef(null);
 
-  // Live results from the real course catalog (case-insensitive, client-side)
+  const { allEligibleCourses, loading: coursesLoading, error: coursesError } = useCourses();
+
+  const domainCounts = useMemo(() => {
+    const counts = {};
+    for (const d of domainsData) {
+      counts[d.id] = filterPublicCourses(allEligibleCourses, { domain: d.domainKey }).length;
+    }
+    return counts;
+  }, [allEligibleCourses]);
+
+  const getDomainBadge = (domainId) => {
+    if (coursesLoading && allEligibleCourses.length === 0) {
+      return 'Loading...';
+    }
+    if (coursesError && allEligibleCourses.length === 0) {
+      return 'Catalog Unavailable';
+    }
+    const count = domainCounts[domainId] ?? 0;
+    return `${count} ${count === 1 ? 'Course' : 'Courses'}`;
+  };
+
+  // Live results from the real backend course catalog (case-insensitive, excludes Coming Soon)
   const searchResults = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) return [];
-    return searchCourses({ query: q }).slice(0, 6);
-  }, [searchQuery]);
+    return filterPublicCourses(allEligibleCourses, { query: q }).slice(0, 6);
+  }, [allEligibleCourses, searchQuery]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -271,7 +293,7 @@ export default function Domains() {
                 {/* Card Header: Icon & Badge */}
                 <div className={styles.cardHeader}>
                   <div className={styles.iconBox}>{domain.icon}</div>
-                  <span className={styles.badge}>{domain.badge}</span>
+                  <span className={styles.badge}>{getDomainBadge(domain.id)}</span>
                 </div>
 
                 {/* Card Title & Description */}

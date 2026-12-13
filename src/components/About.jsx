@@ -1,42 +1,14 @@
-import { useRef, useState, useEffect } from 'react';
-import { motion, AnimatePresence, useInView } from 'framer-motion';
+import { useRef } from 'react';
+import { motion, useInView } from 'framer-motion';
 import { Link, useLocation } from 'react-router-dom';
 import { VisionCard, MissionCard } from './VisionMissionCard';
-import { getAllCourses, COURSE_STATUS } from '../data/courses';
 import styles from './About.module.css';
-
-function getUpcomingCourses() {
-  return getAllCourses()
-    .filter((course) => course.status === COURSE_STATUS.UPCOMING)
-    .sort(
-      (a, b) =>
-        new Date(a.startDate || '2099-01-01') - new Date(b.startDate || '2099-01-01')
-    );
-}
-
-function formatStartDate(dateStr) {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-}
 
 export default function About({ showCta }) {
   const location = useLocation();
   const shouldShowCta = showCta !== undefined ? showCta : location.pathname !== '/about';
   const containerRef = useRef(null);
   const isInView = useInView(containerRef, { once: true, margin: '-80px' });
-  const [upcomingCourses, setUpcomingCourses] = useState(getUpcomingCourses);
-  const [isPaused, setIsPaused] = useState(false);
-
-  useEffect(() => {
-    const reload = () => setUpcomingCourses(getUpcomingCourses());
-    window.addEventListener('storage', reload);
-    return () => window.removeEventListener('storage', reload);
-  }, []);
-
-  // Duplicate the list for seamless continuous infinite vertical marquee
-  const displayCourses = upcomingCourses.length > 0 ? [...upcomingCourses, ...upcomingCourses] : [];
 
   return (
     <section className={styles.aboutSection} id="about" ref={containerRef}>
@@ -95,7 +67,7 @@ export default function About({ showCta }) {
             <MissionCard />
           </motion.div>
 
-          {/* Right Sub-Column: Upcoming Courses */}
+          {/* Right Sub-Column: Upcoming Courses (Coming Soon courses excluded publicly) */}
           <motion.div
             className={styles.upcomingCard}
             initial={{ opacity: 0, y: 24 }}
@@ -104,62 +76,17 @@ export default function About({ showCta }) {
           >
             <div className={styles.upcomingHeader}>
               <div>
-                <span className={styles.upcomingEyebrow}>Coming Soon</span>
+                <span className={styles.upcomingEyebrow}>Training Catalog</span>
                 <h3 className={styles.upcomingTitle}>Upcoming Courses</h3>
               </div>
-              <span className={styles.upcomingCount}>{upcomingCourses.length}</span>
+              <span className={styles.upcomingCount}>0</span>
             </div>
 
-            <div
-              className={styles.upcomingScrollContainer}
-              onMouseEnter={() => setIsPaused(true)}
-              onMouseLeave={() => setIsPaused(false)}
-              onTouchStart={() => setIsPaused(true)}
-              onTouchEnd={() => setIsPaused(false)}
-            >
-              {upcomingCourses.length > 0 ? (
-                <div
-                  className={`${styles.upcomingTrack} ${isPaused ? styles.trackPaused : ''}`}
-                  style={{ animationDuration: `${Math.max(upcomingCourses.length * 4.5, 22)}s` }}
-                >
-                  {displayCourses.map((course, idx) => (
-                    <Link
-                      key={`${course.id}-${idx}`}
-                      to={`/courses/${course.id}`}
-                      className={styles.upcomingItem}
-                      title={`View details for ${course.title}`}
-                    >
-                      <img
-                        src={course.image}
-                        alt=""
-                        className={styles.upcomingImg}
-                        loading="lazy"
-                      />
-                      <div className={styles.upcomingItemBody}>
-                        <span className={styles.upcomingItemId}>{course.id}</span>
-                        <span className={styles.upcomingItemTitle}>{course.title}</span>
-                        <div className={styles.upcomingItemMeta}>
-                          <span>{course.category}</span>
-                          <span className={styles.upcomingMetaDot}>•</span>
-                          <span>{course.hours} hrs</span>
-                          {course.startDate && (
-                            <>
-                              <span className={styles.upcomingMetaDot}>•</span>
-                              <span>Starts {formatStartDate(course.startDate)}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                      <span className={styles.upcomingPill}>Upcoming</span>
-                    </Link>
-                  ))}
-                </div>
-              ) : (
-                <p className={styles.upcomingEmpty}>
-                  No upcoming programs right now. New training batches are announced
-                  regularly — check back soon.
-                </p>
-              )}
+            <div className={styles.upcomingScrollContainer}>
+              <p className={styles.upcomingEmpty}>
+                No upcoming programs right now. New training batches are announced
+                regularly — check back soon.
+              </p>
             </div>
 
             <Link to="/courses" className={styles.upcomingAllLink}>

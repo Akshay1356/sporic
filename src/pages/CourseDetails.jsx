@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getCourseById, COURSE_STATUS } from '../data/courses';
-import { getSyllabusPdf } from '../services/syllabusStorage';
+import { useCourseDetails } from '../hooks/useCourses';
+import { COURSE_STATUS } from '../services/courseService';
 import GlassCard from '../components/GlassCard';
 import CoursePoster from '../components/CoursePoster';
 import CourseEnquiryModal from '../components/CourseEnquiryModal';
@@ -9,36 +9,45 @@ import styles from './CourseDetails.module.css';
 
 export default function CourseDetails() {
   const { courseId } = useParams();
-  const course = getCourseById(courseId);
+  const { course, loading, notFound, error, reload } = useCourseDetails(courseId);
   const [showEnquiryModal, setShowEnquiryModal] = useState(false);
-  const [syllabusPdf, setSyllabusPdf] = useState(null);
 
-  useEffect(() => {
-    let active = true;
-    if (course) {
-      if (course.syllabusUrl) {
-        setSyllabusPdf({ url: course.syllabusUrl, name: course.syllabusPdf?.name || `${course.title}-Syllabus.pdf` });
-      } else if (course.syllabusPdf?.url) {
-        setSyllabusPdf(course.syllabusPdf);
-      } else {
-        getSyllabusPdf(course.id).then((stored) => {
-          if (active && stored) {
-            setSyllabusPdf(stored);
-          }
-        }).catch(() => null);
-      }
-    }
-    return () => {
-      active = false;
-    };
-  }, [course]);
+  if (loading) {
+    return (
+      <div className={styles.containerNotFound}>
+        <GlassCard padding="lg" className={styles.errorCard}>
+          <h2>Loading Course Details...</h2>
+          <p>Fetching official curriculum and program information from the server.</p>
+        </GlassCard>
+      </div>
+    );
+  }
 
-  if (!course) {
+  if (error && !notFound) {
+    return (
+      <div className={styles.containerNotFound}>
+        <GlassCard padding="lg" className={styles.errorCard}>
+          <h2>Unable to Load Course</h2>
+          <p>{error}</p>
+          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '1.5rem', flexWrap: 'wrap' }}>
+            <button type="button" onClick={reload} className="btn btn-primary">
+              Retry
+            </button>
+            <Link to="/courses" className="btn btn-secondary">
+              Browse All Courses
+            </Link>
+          </div>
+        </GlassCard>
+      </div>
+    );
+  }
+
+  if (notFound || !course) {
     return (
       <div className={styles.containerNotFound}>
         <GlassCard padding="lg" className={styles.errorCard}>
           <h2>Course Not Found</h2>
-          <p>The requested course code (<strong>{courseId}</strong>) is not registered in our catalog.</p>
+          <p>The requested course code (<strong>{courseId}</strong>) is not available in our public catalog.</p>
           <Link to="/courses" className="btn btn-primary" style={{ marginTop: '1.5rem' }}>
             Browse All Courses
           </Link>
@@ -47,8 +56,9 @@ export default function CourseDetails() {
     );
   }
 
-  // Registration Deadline badge
   const isRegistrationOpen = course.status === COURSE_STATUS.OPEN;
+  const syllabusPdf = course.syllabusPdf?.url ? course.syllabusPdf : null;
+  const categoryLabel = String(course.category || '').replace(/^:\s*/, '').trim();
 
   return (
     <div className={styles.courseDetailsPage}>
@@ -60,35 +70,32 @@ export default function CourseDetails() {
             <div className={styles.heroInfo}>
               <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap' }}>
                 <span className="tag tag-cyan">{course.id}</span>
-                <span
-                  style={{
-                    padding: '0.2rem 0.65rem',
-                    borderRadius: '9999px',
-                    fontSize: '0.75rem',
-                    fontWeight: '800',
-                    background: isRegistrationOpen ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.2)',
-                    border: isRegistrationOpen ? '1px solid #10B981' : '1px solid #F59E0B',
-                    color: isRegistrationOpen ? '#6EE7B7' : '#FCD34D',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  {course.status || COURSE_STATUS.OPEN}
-                </span>
-                {course.registrationDeadline && (
-                  <span style={{ fontSize: '0.8rem', color: '#CBD5E1', background: 'rgba(255, 255, 255, 0.08)', padding: '0.2rem 0.6rem', borderRadius: '6px' }}>
-                    ⏰ Registration Deadline: <strong>{new Date(course.registrationDeadline).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</strong>
+                {course.status && (
+                  <span
+                    style={{
+                      padding: '0.2rem 0.65rem',
+                      borderRadius: '9999px',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      background: isRegistrationOpen ? 'rgba(16, 185, 129, 0.2)' : 'rgba(148, 163, 184, 0.2)',
+                      border: isRegistrationOpen ? '1px solid #10B981' : '1px solid rgba(203, 213, 225, 0.45)',
+                      color: isRegistrationOpen ? '#6EE7B7' : '#E2E8F0',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    {course.status}
                   </span>
                 )}
               </div>
 
               <h1 className={styles.title}>{course.title}</h1>
-              <p className={styles.desc}>{course.shortDescription}</p>
+              {course.shortDescription && <p className={styles.desc}>{course.shortDescription}</p>}
 
               <div className={styles.metaRow}>
                 <span className="tag tag-blue">{course.domain}</span>
-                <span className="tag tag-violet">{course.category}</span>
-                <span className="tag tag-cyan">{course.mode.toUpperCase()}</span>
-                <span className="tag tag-blue">₹{course.price || 4999}</span>
+                {categoryLabel && <span className="tag tag-violet">{categoryLabel}</span>}
+                {course.mode && <span className="tag tag-cyan">{course.mode.toUpperCase()}</span>}
+                {course.hours && <span className="tag tag-blue">{course.hours} Hours</span>}
               </div>
 
               {course.trainer && (
@@ -119,7 +126,7 @@ export default function CourseDetails() {
                   <h3 className={styles.cardTitle}>What You'll Learn &amp; Master</h3>
                   <ul className={styles.list}>
                     {course.learn.filter(Boolean).map((item, idx) => (
-                      <li key={idx}>✓ {item}</li>
+                      <li key={idx}>{item}</li>
                     ))}
                   </ul>
                 </GlassCard>
@@ -221,60 +228,61 @@ export default function CourseDetails() {
                 <h3 className={styles.panelTitle}>Program Information</h3>
 
                 <div className={styles.panelInfoList}>
-                  <div className={styles.panelInfoItem}>
-                    <span className={styles.infoLabel}>Duration</span>
-                    <span className={styles.infoVal}>{course.hours} Hours</span>
-                  </div>
+                  {course.hours && (
+                    <div className={styles.panelInfoItem}>
+                      <span className={styles.infoLabel}>Duration</span>
+                      <span className={styles.infoVal}>{course.hours} Hours</span>
+                    </div>
+                  )}
 
-                  <div className={styles.panelInfoItem}>
-                    <span className={styles.infoLabel}>Delivery Mode</span>
-                    <span className={styles.infoVal} style={{ textTransform: 'capitalize' }}>
-                      {course.mode} Session
-                    </span>
-                  </div>
+                  {course.mode && (
+                    <div className={styles.panelInfoItem}>
+                      <span className={styles.infoLabel}>Delivery Mode</span>
+                      <span className={styles.infoVal} style={{ textTransform: 'capitalize' }}>
+                        {course.mode} Session
+                      </span>
+                    </div>
+                  )}
 
-                  <div className={styles.panelInfoItem}>
-                    <span className={styles.infoLabel}>Certifying Body</span>
-                    <span className={styles.infoVal}>SpoRIC, VIT Chennai</span>
-                  </div>
+                  {course.status && (
+                    <div className={styles.panelInfoItem}>
+                      <span className={styles.infoLabel}>Program Status</span>
+                      <span className={styles.infoVal}>{course.status}</span>
+                    </div>
+                  )}
 
-                  <div className={styles.panelInfoItem}>
-                    <span className={styles.infoLabel}>Program Fee</span>
-                    <span className={styles.infoVal} style={{ color: '#38BDF8', fontWeight: 800 }}>
-                      ₹{course.price || 4999}
-                    </span>
-                  </div>
+                  {course.hasCertification && (
+                    <div className={styles.panelInfoItem}>
+                      <span className={styles.infoLabel}>Certification</span>
+                      <span className={styles.infoVal}>
+                        {course.certificationText || 'Certificate of Completion'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <div className={styles.sessionDatesSection}>
-                  <h4 className={styles.datesHeader}>Upcoming Batches</h4>
-                  <div className={styles.datesList}>
-                    {course.sessions.map((session) => (
-                      <div key={session.batch} className={styles.dateItem}>
-                        <span className={styles.batchLabel}>Batch {session.batch}</span>
-                        <span className={styles.dateVal}>{session.date}</span>
-                      </div>
-                    ))}
+                {course.hasCoordinator && (
+                  <div className={styles.coordinatorSection}>
+                    <h4 className={styles.datesHeader}>Coordinator Info</h4>
+                    {course.contactPerson && (
+                      <p className={styles.coordVal}>
+                        <strong>{course.contactPerson}</strong>
+                      </p>
+                    )}
+                    {course.contactEmail && <p className={styles.coordSub}>{course.contactEmail}</p>}
+                    {course.contactNumber && <p className={styles.coordSub}>Phone: {course.contactNumber}</p>}
                   </div>
-                </div>
-
-                <div className={styles.coordinatorSection}>
-                  <h4 className={styles.datesHeader}>Coordinator Info</h4>
-                  <p className={styles.coordVal}>
-                    <strong>{course.contactPerson}</strong>
-                  </p>
-                  <p className={styles.coordSub}>{course.contactEmail}</p>
-                  <p className={styles.coordSub}>Phone: {course.contactNumber}</p>
-                </div>
+                )}
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '1.5rem' }}>
-                  <Link
-                    to={`/register?courseId=${course.id}`}
+                  <button
+                    type="button"
+                    onClick={() => setShowEnquiryModal(true)}
                     className={`btn btn-primary ${styles.ctaEnrollBtn}`}
                     style={{ textAlign: 'center', width: '100%' }}
                   >
-                    Enroll / Register Now →
-                  </Link>
+                    💬 Enquire About This Course
+                  </button>
 
                   {syllabusPdf && (
                     <a
@@ -299,14 +307,13 @@ export default function CourseDetails() {
                     </a>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => setShowEnquiryModal(true)}
+                  <Link
+                    to="/courses"
                     className="btn btn-secondary"
-                    style={{ width: '100%', padding: '0.75rem', fontWeight: 700 }}
+                    style={{ width: '100%', padding: '0.75rem', fontWeight: 700, textAlign: 'center', textDecoration: 'none' }}
                   >
-                    💬 Enquire About This Course
-                  </button>
+                    ← Browse All Courses
+                  </Link>
                 </div>
               </GlassCard>
             </div>

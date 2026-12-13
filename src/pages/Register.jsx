@@ -1,31 +1,27 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { courses, COURSE_STATUS, isUserEnrolledInCourse, enrollUserInCourse } from '../data/courses';
+import { courses, COURSE_STATUS } from '../data/courses';
+import { useAuth } from '../hooks/useAuth';
 import styles from './Register.module.css';
-import api from '../services/api';
 
-function loadRazorpayScript() {
-  return new Promise((resolve) => {
-    if (window.Razorpay) return resolve(true);
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-}
+const CHECKOUT_ENABLED = false;
 
 export default function Register() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const rawCourseId = searchParams.get('courseId') || searchParams.get('course') || '';
+  const { user, isAuthenticated, isInitializing, isUnavailable, sendOtp, verifyOtp, retrySessionRestore } = useAuth();
 
-  const [user, setUser] = useState(null);
-  const [step, setStep] = useState(1);
+  useEffect(() => {
+    if (!CHECKOUT_ENABLED) {
+      navigate('/courses', { replace: true });
+    }
+  }, [navigate]);
+
+  const [step, setStep] = useState(4);
   const [email, setEmail] = useState('');
   const [otp, setOtp] = useState('');
-  const [devOtp, setDevOtp] = useState('');
   const [timer, setTimer] = useState(0);
 
   const [formData, setFormData] = useState({
@@ -38,45 +34,29 @@ export default function Register() {
   });
 
   const [paymentMethod, setPaymentMethod] = useState('qr'); // 'qr' | 'razorpay'
-  const [paymentData, setPaymentData] = useState(null);
+  const [paymentData] = useState(null);
   const [utrNumber, setUtrNumber] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 1. Authenticate / Initialize Step 4 directly for logged-in users or course enrollment
+  // 1. Authenticate / Initialize Step 4 for backend-verified users, fail-closed otherwise
   useEffect(() => {
-    const stored = localStorage.getItem('sporic_user');
-    let currentUser = null;
+    if (!CHECKOUT_ENABLED || isInitializing || isUnavailable) return;
 
-    if (stored) {
-      try {
-        currentUser = JSON.parse(stored);
-        setUser(currentUser);
-      } catch {
-        currentUser = null;
-      }
-    }
-
-    if (currentUser) {
-      // User is logged in: DIRECTLY OPEN STEP 4 (Program & Payment Checkout)
+    if (isAuthenticated && user) {
       setStep(4);
-      setEmail(currentUser.email || '');
+      setEmail(user.email || '');
       setFormData((prev) => ({
         ...prev,
-        fullName: currentUser.fullName || currentUser.name || prev.fullName || 'Delegate',
-        phone: currentUser.phone || prev.phone || '',
-        organization: currentUser.organization || currentUser.company || prev.organization || 'Individual / Organization',
-        role: currentUser.designation || currentUser.role || prev.role || 'Professional',
+        fullName: user.fullName || user.name || prev.fullName || 'Delegate',
+        phone: user.phone || prev.phone || '',
+        organization: user.organization || user.company || prev.organization || 'Individual / Organization',
+        role: user.designation || user.role || prev.role || 'Professional',
       }));
-    } else if (rawCourseId) {
-      // Unauthenticated user attempting to enroll: redirect to login with return redirect
-      const returnUrl = `/register?courseId=${encodeURIComponent(rawCourseId)}`;
-      navigate(`/login?redirect=${encodeURIComponent(returnUrl)}`);
     } else {
-      // Unauthenticated generic visitor: start from Step 1
-      setStep(1);
+      navigate('/courses', { replace: true });
     }
-  }, [rawCourseId, navigate]);
+  }, [isAuthenticated, isInitializing, isUnavailable, user, navigate]);
 
   // 2. Resolve course from URL query parameter
   useEffect(() => {
@@ -106,10 +86,8 @@ export default function Register() {
     courses.find((c) => rawCourseId && c.id.toLowerCase() === rawCourseId.toLowerCase()) ||
     courses[0];
 
-  // Check enrollment & availability statuses
-  const isAlreadyEnrolled = user?.email && selectedCourseDetails
-    ? isUserEnrolledInCourse(user.email, selectedCourseDetails.id)
-    : false;
+  // Enrollment status must come from backend (localStorage is not trusted)
+  const isAlreadyEnrolled = false;
 
   const isClosed =
     selectedCourseDetails?.status === COURSE_STATUS.CLOSED ||
@@ -145,13 +123,10 @@ export default function Register() {
     setError('');
 
     try {
-      const data = await api.sendOtp(email, 'REGISTER');
+      await sendOtp(email, 'REGISTER');
       setLoading(false);
       setStep(2);
       setTimer(60);
-      if (data?.otpPreview) {
-        setDevOtp(data.otpPreview);
-      }
     } catch (err) {
       setLoading(false);
       setError(err.message || 'Failed to dispatch verification OTP.');
@@ -166,7 +141,7 @@ export default function Register() {
     setError('');
 
     try {
-      await api.verifyOtp(email, otp, 'REGISTER');
+      await verifyOtp(email, otp, 'REGISTER');
       setLoading(false);
       setStep(3);
     } catch (err) {
@@ -188,96 +163,67 @@ export default function Register() {
   const upiUri = `upi://pay?pa=deancc.sporic@vit.ac.in&pn=VIT-TEC%20SpoRIC&am=${testAmountINR}&cu=INR&tn=Enrollment%20${selectedCourseDetails?.id || 'Course'}`;
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&margin=10&data=${encodeURIComponent(upiUri)}`;
 
-  // Handle Razorpay Online Popup
+  // Payment gateway checkout is disabled until backend order/verification integration
   const handleRazorpayPopup = async () => {
-    setLoading(true);
-    setError('');
-
-    try {
-      const isLoaded = await loadRazorpayScript();
-      if (!isLoaded || !window.Razorpay) {
-        setLoading(false);
-        setError('Could not connect to Razorpay SDK. Please use the UPI QR Code directly.');
-        return;
-      }
-
-      const razorpayKey = import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_SPORIC2026';
-
-      const options = {
-        key: razorpayKey,
-        amount: testAmountINR * 100, // in paise
-        currency: 'INR',
-        name: 'VIT Chennai • SpoRIC',
-        description: `Enrollment: ${selectedCourseDetails.title}`,
-        image: '/vit_logo.png',
-        prefill: {
-          name: formData.fullName || user?.name || '',
-          email: email || user?.email || '',
-          contact: formData.phone || user?.phone || '',
-        },
-        theme: {
-          color: '#0B2A6F',
-        },
-        handler: async function (response) {
-          const finalCourseId = selectedCourseDetails?.id || formData.selectedCourse;
-          const userEmail = email || user?.email;
-          if (userEmail && finalCourseId) {
-            enrollUserInCourse(userEmail, finalCourseId);
-          }
-          setPaymentData({
-            paymentId: response.razorpay_payment_id || `pay_${Date.now()}`,
-            orderId: response.razorpay_order_id || `order_${Date.now()}`,
-            amount: testAmountINR,
-            method: 'Razorpay Online Gateway',
-            date: new Date().toLocaleDateString(),
-          });
-          setLoading(false);
-          setStep(5);
-        },
-        modal: {
-          ondismiss: function () {
-            setLoading(false);
-          },
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.on('payment.failed', function (resp) {
-        setLoading(false);
-        setError(`Payment was not completed: ${resp.error?.description || 'Transaction cancelled'}`);
-      });
-      rzp.open();
-    } catch (err) {
-      setLoading(false);
-      setError(`Razorpay Gateway notice: ${err.message}. Please use the UPI QR code directly.`);
-    }
+    setLoading(false);
+    setError(
+      'Online Razorpay checkout and enrollment verification are not yet enabled in this backend build. No payment was processed and no enrollment was recorded.'
+    );
   };
 
-  // Confirm UPI QR payment
+  // UPI QR confirmation is disabled until backend payment verification is implemented
   const handleConfirmQrPayment = (e) => {
     e.preventDefault();
-    setLoading(true);
-
-    setTimeout(() => {
-      const finalCourseId = selectedCourseDetails?.id || formData.selectedCourse;
-      const userEmail = email || user?.email;
-      if (userEmail && finalCourseId) {
-        enrollUserInCourse(userEmail, finalCourseId);
-      }
-      const generatedPayId = utrNumber.trim()
-        ? `upi_utr_${utrNumber.trim()}`
-        : `upi_${Date.now().toString(36).toUpperCase()}`;
-      setPaymentData({
-        paymentId: generatedPayId,
-        orderId: `ord_qr_${Date.now().toString(36)}`,
-        amount: testAmountINR,
-        method: 'UPI QR Scan (GPay / PhonePe / Paytm)',
-        date: new Date().toLocaleDateString(),
-      });
-      setLoading(false);
-      setStep(5);
-    }, 800);
+    setLoading(false);
+    setError(
+      'Course payment and enrollment verification are not yet enabled in this backend build. No payment was processed and no enrollment was recorded.'
+    );
   };
+
+  if (!CHECKOUT_ENABLED) {
+    return null;
+  }
+
+  if (isInitializing) {
+    return (
+      <div className={styles.registerPage}>
+        <section className={styles.section}>
+          <div className="container">
+            <div className={styles.authCard}>
+              <p>Verifying authentication session...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (isUnavailable && !isAuthenticated) {
+    return (
+      <div className={styles.registerPage}>
+        <section className={styles.section}>
+          <div className="container">
+            <div className={styles.authCard}>
+              <div className={styles.errorBanner}>
+                Unable to verify your session with the backend server. Please check your connection and try again.
+              </div>
+              <button
+                type="button"
+                className={`btn btn-primary ${styles.submitBtn}`}
+                onClick={() => retrySessionRestore()}
+              >
+                Retry Connection
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated || !user) {
+    return null;
+  }
 
   return (
     <div className={styles.registerPage}>
@@ -374,9 +320,6 @@ export default function Register() {
                   <h2 className={styles.cardHeading}>Verify Email Code</h2>
                   <p className={styles.cardSubheading}>
                     A 6-digit verification code has been dispatched to <strong>{email}</strong>.
-                    {devOtp && (
-                      <span className={styles.devCodeNotice}> (Preview Code: {devOtp})</span>
-                    )}
                   </p>
                 </div>
 

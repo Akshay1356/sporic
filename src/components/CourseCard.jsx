@@ -1,85 +1,25 @@
-import { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import GlassCard from './GlassCard';
 import CourseEnquiryModal from './CourseEnquiryModal';
-import { COURSE_STATUS, isUserEnrolledInCourse } from '../data/courses';
+import { COURSE_STATUS, getDefaultCourseImage } from '../services/courseService';
 import styles from './CourseCard.module.css';
 
 export default function CourseCard({ course }) {
-  const navigate = useNavigate();
   const [showEnquiryModal, setShowEnquiryModal] = useState(false);
-  const [user, setUser] = useState(null);
-  const [isEnrolled, setIsEnrolled] = useState(false);
-
-  // Sync user and enrollment state
-  useEffect(() => {
-    const checkState = () => {
-      try {
-        const stored = localStorage.getItem('sporic_user');
-        if (stored) {
-          const u = JSON.parse(stored);
-          setUser(u);
-          if (u?.email) {
-            setIsEnrolled(isUserEnrolledInCourse(u.email, course.id));
-          }
-        } else {
-          setUser(null);
-          setIsEnrolled(false);
-        }
-      } catch {
-        setUser(null);
-        setIsEnrolled(false);
-      }
-    };
-
-    checkState();
-    window.addEventListener('storage', checkState);
-    return () => window.removeEventListener('storage', checkState);
-  }, [course.id]);
-
-  // Compute deadline urgency
-  const getDeadlineBadge = () => {
-    if (!course?.registrationDeadline || course.status !== COURSE_STATUS.OPEN) return null;
-    const deadline = new Date(course.registrationDeadline);
-    const today = new Date();
-    const diffDays = Math.ceil((deadline - today) / (1000 * 60 * 60 * 24));
-
-    if (diffDays > 0 && diffDays <= 14) {
-      return (
-        <span className={styles.deadlineNotice}>
-          ⏰ Closes in {diffDays}d
-        </span>
-      );
-    }
-    return (
-      <span style={{ fontSize: '0.7rem', color: '#64748B', fontWeight: '600' }}>
-        Deadline: {new Date(course.registrationDeadline).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
-      </span>
-    );
-  };
 
   const getStatusPill = () => {
-    if (course.status === COURSE_STATUS.UPCOMING) {
-      return <span className={styles.statusPillUpcoming}>Upcoming</span>;
+    if (course.status === COURSE_STATUS.OPEN) {
+      return <span className={styles.statusPillOpen}>Open for Reg</span>;
     }
-    if (course.status === COURSE_STATUS.CLOSED || course.status === COURSE_STATUS.COMPLETED) {
-      return <span className={styles.statusPillClosed}>Closed</span>;
+    if (course.status === COURSE_STATUS.COMPLETED) {
+      return <span className={styles.statusPillClosed}>Completed</span>;
     }
-    return <span className={styles.statusPillOpen}>Open for Reg</span>;
+    return <span className={styles.statusPillClosed}>{course.status || 'Closed'}</span>;
   };
 
-  const courseImage = course?.image || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=800&auto=format&fit=crop';
-
-  const isOpenForReg = course.status === COURSE_STATUS.OPEN;
-  const isUpcoming = course.status === COURSE_STATUS.UPCOMING;
-
-  // Determine target enrollment link
-  const getEnrollLink = () => {
-    if (isEnrolled) {
-      return '/dashboard?tab=courses';
-    }
-    return `/register?courseId=${encodeURIComponent(course.id)}`;
-  };
+  const courseImage = course?.image || getDefaultCourseImage(course?.domain);
+  const categoryLabel = String(course?.category || '').replace(/^:\s*/, '').trim() || 'Program';
 
   return (
     <>
@@ -99,17 +39,18 @@ export default function CourseCard({ course }) {
               <span style={{ fontSize: '0.65rem', color: '#38BDF8', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 {course.domain}
               </span>
-              <span style={{ fontSize: '0.68rem', color: '#FFFFFF', fontWeight: '700', textTransform: 'uppercase' }}>
-                {course.mode}
-              </span>
+              {course.mode && (
+                <span style={{ fontSize: '0.68rem', color: '#FFFFFF', fontWeight: '700', textTransform: 'uppercase' }}>
+                  {course.mode}
+                </span>
+              )}
             </div>
           </div>
         </Link>
 
         <div className={styles.cardBody}>
           <div className={styles.categoryRow}>
-            <div className={styles.category}>{course.category}</div>
-            {getDeadlineBadge()}
+            <div className={styles.category}>{categoryLabel}</div>
           </div>
 
           <h3 className={styles.title} title={course.title}>
@@ -118,7 +59,7 @@ export default function CourseCard({ course }) {
             </Link>
           </h3>
 
-          <p className={styles.desc}>{course.shortDescription}</p>
+          {course.shortDescription && <p className={styles.desc}>{course.shortDescription}</p>}
 
           {course.trainer && (
             <div className={styles.trainerInfo} title={course.trainer}>
@@ -133,7 +74,7 @@ export default function CourseCard({ course }) {
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ marginRight: '4px' }}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
-                <span>{course.hours} Hours</span>
+                <span>{course.hours ? `${course.hours} Hours` : 'Self-paced'}</span>
               </div>
 
               <Link to={`/courses/${course.id}`} className={styles.detailsLink}>
@@ -141,51 +82,17 @@ export default function CourseCard({ course }) {
               </Link>
             </div>
 
-            {/* Action Buttons: BOTH [ Enroll Now ] and [ Enquire Now ] */}
+            {/* Action Buttons: View Details and Enquire Now (no forced enrollment/checkout) */}
             <div className={styles.actionsGrid}>
-              {/* Left Action: Enroll Now / Enrolled / Upcoming / Closed */}
-              {isOpenForReg ? (
-                isEnrolled ? (
-                  <Link
-                    to="/dashboard?tab=courses"
-                    className={styles.enrolledBtn}
-                    title="You are enrolled in this course. Click to view dashboard."
-                  >
-                    <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                    <span>Enrolled ✓</span>
-                  </Link>
-                ) : (
-                  <Link
-                    to={getEnrollLink()}
-                    className={styles.enrollBtn}
-                    title={`Enroll in ${course.title}`}
-                  >
-                    <span>Enroll Now</span>
-                  </Link>
-                )
-              ) : isUpcoming ? (
-                <button
-                  type="button"
-                  disabled
-                  className={styles.upcomingBtn}
-                  title="Enrollment opening soon"
-                >
-                  <span>Upcoming</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  className={styles.closedBtn}
-                  title="Registration closed for this batch"
-                >
-                  <span>Closed</span>
-                </button>
-              )}
+              <Link
+                to={`/courses/${course.id}`}
+                className={styles.enrollBtn}
+                title={`View details for ${course.title}`}
+              >
+                <span>View Details</span>
+              </Link>
 
-              {/* Right Action: Enquire Now (Always Available & Independent) */}
+              {/* Right Action: Enquire Now (Independent) */}
               <button
                 type="button"
                 className={styles.enquireBtn}

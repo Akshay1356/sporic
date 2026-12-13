@@ -1,5 +1,8 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { AuthProvider } from './context/AuthContext';
+import { useAuth } from './hooks/useAuth';
+import { evaluateProtectedRoute, evaluateAdminTabRoute } from './utils/routeGuard';
 import Navbar from './components/Navbar';
 import RankingsMarquee from './components/RankingsMarquee';
 import Footer from './components/Footer';
@@ -13,7 +16,8 @@ import Personality from './pages/Personality';
 import Gallery from './pages/Gallery';
 import CorporateTraining from './pages/CorporateTraining';
 import CorporateTestimonials from './pages/CorporateTestimonials';
-import Register from './pages/Register';
+// Preserved for future enrollment & payment integration; checkout routes temporarily redirect to /courses
+// import Register from './pages/Register';
 import Login from './pages/Login';
 import Profile from './pages/Profile';
 import StudentLogin from './pages/StudentLogin';
@@ -33,67 +37,78 @@ function ScrollToTop() {
   return null;
 }
 
-// Protected Admin Corporate Training Route Redirect
-function AdminCorporateTrainingGuard() {
-  const stored = localStorage.getItem('sporic_user');
-  let user = null;
-  if (stored) {
-    try {
-      user = JSON.parse(stored);
-    } catch {
-      user = null;
-    }
-  }
-
-  if (user && user.role === 'ADMIN') {
-    return <Navigate to="/dashboard?tab=corporate-training" replace />;
-  }
-
-  return <Navigate to="/login?role=admin" replace />;
+function AuthServiceUnavailableCard({ onRetry }) {
+  return (
+    <div style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem' }}>
+      <div style={{ textAlign: 'center', maxWidth: '480px' }}>
+        <h2>Authentication Service Unavailable</h2>
+        <p style={{ color: '#64748B', marginBottom: '1.25rem' }}>
+          Unable to verify your session with the backend server. Please check your connection and try again.
+        </p>
+        <button type="button" className="btn btn-primary" onClick={onRetry}>
+          Retry Session Check
+        </button>
+      </div>
+    </div>
+  );
 }
 
-// Protected Admin Gallery Route Redirect
-function AdminGalleryGuard() {
-  const stored = localStorage.getItem('sporic_user');
-  let user = null;
-  if (stored) {
-    try {
-      user = JSON.parse(stored);
-    } catch {
-      user = null;
-    }
+// Fail-closed route guard backed by AuthContext (never localStorage)
+function ProtectedRoute({ children, requiredRole = null }) {
+  const { isAuthenticated, isInitializing, isUnavailable, role, retrySessionRestore } = useAuth();
+  const location = useLocation();
+  const decision = evaluateProtectedRoute({
+    isInitializing,
+    isAuthenticated,
+    isUnavailable,
+    role,
+    requiredRole,
+    pathname: location.pathname,
+    search: location.search,
+  });
+
+  if (decision.action === 'wait') {
+    return null;
   }
 
-  if (user && user.role === 'ADMIN') {
-    return <Navigate to="/dashboard?tab=gallery" replace />;
+  if (decision.action === 'unavailable') {
+    return <AuthServiceUnavailableCard onRetry={() => retrySessionRestore()} />;
   }
 
-  return <Navigate to="/login?role=admin" replace />;
+  if (decision.action === 'redirect') {
+    return <Navigate to={decision.to} replace />;
+  }
+
+  return children;
 }
 
-// Protected Admin Previous Programs Route Redirect
-function AdminPreviousProgramsGuard() {
-  const stored = localStorage.getItem('sporic_user');
-  let user = null;
-  if (stored) {
-    try {
-      user = JSON.parse(stored);
-    } catch {
-      user = null;
-    }
+// Protected Admin Tab Redirect Route Guard
+function AdminTabGuard({ tab }) {
+  const { isAuthenticated, isInitializing, isUnavailable, role, retrySessionRestore } = useAuth();
+  const decision = evaluateAdminTabRoute({
+    isInitializing,
+    isAuthenticated,
+    isUnavailable,
+    role,
+    tab,
+  });
+
+  if (decision.action === 'wait') {
+    return null;
   }
 
-  if (user && user.role === 'ADMIN') {
-    return <Navigate to="/dashboard?tab=programs" replace />;
+  if (decision.action === 'unavailable') {
+    return <AuthServiceUnavailableCard onRetry={() => retrySessionRestore()} />;
   }
 
-  return <Navigate to="/login?role=admin" replace />;
+  return <Navigate to={decision.to} replace />;
 }
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <ScrollToTop />
+    <AuthProvider>
+      <BrowserRouter>
+        <ScrollToTop />
 
       {/* Dynamic Main App Container */}
       <div style={{ position: 'relative', minHeight: '100vh', display: 'flex', flexDirection: 'column', overflowX: 'clip' }}>
@@ -125,31 +140,46 @@ export default function App() {
 
             {/* Dynamic Gallery & Admin CMS */}
             <Route path="/gallery" element={<Gallery />} />
-            <Route path="/admin/gallery" element={<AdminGalleryGuard />} />
-            <Route path="/admin/programs" element={<AdminPreviousProgramsGuard />} />
-            <Route path="/admin/previous-programs" element={<AdminPreviousProgramsGuard />} />
-            <Route path="/admin/corporate-training" element={<AdminCorporateTrainingGuard />} />
+            <Route path="/admin/gallery" element={<AdminTabGuard tab="gallery" />} />
+            <Route path="/admin/programs" element={<AdminTabGuard tab="programs" />} />
+            <Route path="/admin/previous-programs" element={<AdminTabGuard tab="programs" />} />
+            <Route path="/admin/corporate-training" element={<AdminTabGuard tab="corporate-training" />} />
 
-            {/* Registration, Authentication & Profile */}
-            <Route path="/register" element={<Register />} />
-            <Route path="/apply" element={<Register />} />
-            <Route path="/enroll" element={<Register />} />
-            <Route path="/enrol" element={<Register />} />
+            {/* Checkout / Enrollment temporarily disabled until backend payment support */}
+            <Route path="/register" element={<Navigate to="/courses" replace />} />
+            <Route path="/apply" element={<Navigate to="/courses" replace />} />
+            <Route path="/enroll" element={<Navigate to="/courses" replace />} />
+            <Route path="/enrol" element={<Navigate to="/courses" replace />} />
             <Route path="/login" element={<Login />} />
             <Route path="/login/student" element={<StudentLogin />} />
             <Route path="/login/faculty" element={<FacultyLogin />} />
             <Route path="/login/admin" element={<AdminLogin />} />
-            <Route path="/profile" element={<Profile />} />
+            <Route
+              path="/profile"
+              element={
+                <ProtectedRoute>
+                  <Profile />
+                </ProtectedRoute>
+              }
+            />
 
             {/* Contact & Dynamic Dashboard */}
             <Route path="/contact" element={<Contact />} />
-            <Route path="/dashboard" element={<Dashboard />} />
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute>
+                  <Dashboard />
+                </ProtectedRoute>
+              }
+            />
           </Routes>
         </div>
 
         {/* Institutional Footer */}
         <Footer />
       </div>
-    </BrowserRouter>
+      </BrowserRouter>
+    </AuthProvider>
   );
 }

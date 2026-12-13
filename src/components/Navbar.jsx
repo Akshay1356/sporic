@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useScrollPosition } from '../hooks/useScrollPosition';
-import api from '../services/api';
+import { useAuth } from '../hooks/useAuth';
 import styles from './Navbar.module.css';
 
 const navLinks = [
@@ -26,26 +26,13 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [programsOpen, setProgramsOpen] = useState(false);
   const [mobileProgramsOpen, setMobileProgramsOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const dropdownRef = useRef(null);
-  const [currentUser, setCurrentUser] = useState(null);
+  const { user: currentUser, role, isAuthenticated, logout } = useAuth();
   const scrollY = useScrollPosition();
   const location = useLocation();
   const navigate = useNavigate();
   const isScrolled = scrollY > 20;
-
-  // Check login state on location change
-  useEffect(() => {
-    const stored = localStorage.getItem('sporic_user');
-    if (stored) {
-      try {
-        setCurrentUser(JSON.parse(stored));
-      } catch {
-        setCurrentUser(null);
-      }
-    } else {
-      setCurrentUser(null);
-    }
-  }, [location.pathname]);
 
   // Close mobile menu and dropdowns on route change
   useEffect(() => {
@@ -65,14 +52,29 @@ export default function Navbar() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const handleLogout = () => {
-    api.logout();
-    localStorage.removeItem('sporic_user');
-    setCurrentUser(null);
-    navigate('/');
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const result = await logout();
+      if (!result?.serverRevoked) {
+        console.warn('Local session cleared, but server-side refresh-session revocation did not complete.');
+      }
+      navigate('/');
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
-  const isAdmin = currentUser?.role === 'ADMIN';
+  const showAuthenticatedControls = isAuthenticated && Boolean(currentUser);
+  const isAdmin = showAuthenticatedControls && role === 'ADMIN';
+  const courseRedirectParam = location.pathname.startsWith('/courses/')
+    ? encodeURIComponent(location.pathname)
+    : '';
+  const loginHref = courseRedirectParam ? `/login?redirect=${courseRedirectParam}` : '/login';
+  const registerHref = courseRedirectParam
+    ? `/login?mode=register&redirect=${courseRedirectParam}`
+    : '/login?mode=register';
 
   return (
     <>
@@ -168,7 +170,7 @@ export default function Navbar() {
               RIGHT SECTION: USER / ADMIN / GUEST CONTROLS
              ==================================================== */}
           <div className={styles.navActions}>
-            {currentUser ? (
+            {showAuthenticatedControls ? (
               <div className={styles.accountGroup}>
                 {/* Dashboard Action */}
                 <Link to="/dashboard" className={styles.dashBtn}>
@@ -180,16 +182,17 @@ export default function Navbar() {
                   onClick={handleLogout}
                   className={styles.logoutBtn}
                   aria-label="Log out"
+                  disabled={loggingOut}
                 >
-                  Logout
+                  {loggingOut ? 'Logging out...' : 'Logout'}
                 </button>
               </div>
             ) : (
               <div className={styles.guestGroup}>
-                <Link to="/login" className={styles.loginBtn}>
+                <Link to={loginHref} className={styles.loginBtn}>
                   Login
                 </Link>
-                <Link to="/register" className={styles.applyBtn}>
+                <Link to={registerHref} className={styles.applyBtn}>
                   Apply / Register
                 </Link>
               </div>
@@ -294,12 +297,12 @@ export default function Navbar() {
                 ))}
 
                 <div className={styles.mobileActions}>
-                  {currentUser ? (
+                  {showAuthenticatedControls ? (
                     <>
                       <div className={styles.mobileUserBadge}>
                         <span>👤 {currentUser.fullName || currentUser.name || 'User'}</span>
                         <span className={isAdmin ? styles.badgeAdmin : styles.badgeRole}>
-                          {isAdmin ? 'ADMIN' : currentUser.role || 'USER'}
+                          {isAdmin ? 'ADMIN' : role || 'USER'}
                         </span>
                       </div>
                       <Link
@@ -320,21 +323,22 @@ export default function Navbar() {
                         onClick={handleLogout}
                         className={styles.logoutBtn}
                         style={{ width: '100%', padding: '0.65rem' }}
+                        disabled={loggingOut}
                       >
-                        Logout
+                        {loggingOut ? 'Logging out...' : 'Logout'}
                       </button>
                     </>
                   ) : (
                     <>
                       <Link
-                        to="/login"
+                        to={loginHref}
                         className={styles.loginBtn}
                         style={{ width: '100%', textAlign: 'center' }}
                       >
                         Login
                       </Link>
                       <Link
-                        to="/register"
+                        to={registerHref}
                         className={styles.applyBtn}
                         style={{ width: '100%', textAlign: 'center' }}
                       >

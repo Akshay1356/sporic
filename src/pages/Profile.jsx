@@ -1,12 +1,40 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import api from '../services/api';
+import { useAuth } from '../hooks/useAuth';
 import styles from './Profile.module.css';
+
+const STANDARD_DESIGNATIONS = [
+  'Corporate Executive',
+  'Senior Manager / Director',
+  'Software Engineer / IT Specialist',
+  'Industrial / Manufacturing Engineer',
+  'Student / Researcher',
+  'Faculty / Academician',
+  'Independent Consultant',
+];
+
+const STANDARD_INDUSTRY_SECTORS = [
+  'Automotive & Manufacturing',
+  'Information Technology & Software',
+  'Renewable Energy & Power',
+  'Banking & Financial Services',
+  'Higher Education & Research',
+  'Consulting & Corporate Strategy',
+];
 
 export default function Profile() {
   const navigate = useNavigate();
-  const [user, setUser] = useState(null);
+  const {
+    user,
+    isAuthenticated,
+    isInitializing,
+    isUnavailable,
+    refreshUser,
+    updateProfile,
+    retrySessionRestore,
+  } = useAuth();
+  const hasFetchedMeRef = useRef(false);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -21,57 +49,60 @@ export default function Profile() {
   const [success, setSuccess] = useState('');
 
   useEffect(() => {
-    const stored = localStorage.getItem('sporic_user');
-    if (!stored) {
-      navigate('/login?redirect=/profile');
-      return;
+    if (!isInitializing && !isUnavailable && !isAuthenticated) {
+      navigate('/login?redirect=/profile', { replace: true });
     }
+  }, [isAuthenticated, isInitializing, isUnavailable, navigate]);
 
-    try {
-      const u = JSON.parse(stored);
-      setUser(u);
-      setFullName(u.fullName || u.name || '');
-      setEmail(u.email || '');
-      setPhone(u.phone || '');
-      
-      const standardDesignations = [
-        'Corporate Executive',
-        'Senior Manager / Director',
-        'Software Engineer / IT Specialist',
-        'Industrial / Manufacturing Engineer',
-        'Student / Researcher',
-        'Faculty / Academician',
-        'Independent Consultant',
-      ];
-
-      const isAdminUser = (u.role || '').toUpperCase() === 'ADMIN';
-      if (isAdminUser) {
-        setDesignation('Other');
-        setCustomDesignation(u.designation || 'Dean, SpoRIC');
-      } else if (u.designation && standardDesignations.includes(u.designation)) {
-        setDesignation(u.designation);
-      } else if (u.designation) {
-        setDesignation('Other');
-        setCustomDesignation(u.designation);
+  useEffect(() => {
+    if (!isAuthenticated || hasFetchedMeRef.current) return;
+    hasFetchedMeRef.current = true;
+    refreshUser().catch((err) => {
+      if (err?.status === 401) {
+        navigate('/login?redirect=/profile', { replace: true });
+      } else {
+        setError(err?.message || 'Unable to load latest profile details from the server.');
       }
+    });
+  }, [isAuthenticated, refreshUser, navigate]);
 
-      setOrganization(u.organization || u.company || '');
-      setIndustrySector(u.industrySector || 'Automotive & Manufacturing');
-    } catch {
-      navigate('/login');
+  useEffect(() => {
+    if (!user) return;
+    setFullName(user.fullName || user.name || '');
+    setEmail(user.email || '');
+    setPhone(user.phone || '');
+
+    const isAdminUser = (user.role || '').toUpperCase() === 'ADMIN';
+    if (isAdminUser) {
+      setDesignation('Other');
+      setCustomDesignation(user.designation || 'Dean, SpoRIC');
+    } else if (user.designation && STANDARD_DESIGNATIONS.includes(user.designation)) {
+      setDesignation(user.designation);
+      setCustomDesignation('');
+    } else if (user.designation) {
+      setDesignation('Other');
+      setCustomDesignation(user.designation);
     }
-  }, [navigate]);
+
+    setOrganization(user.organization || user.company || '');
+    setIndustrySector(user.industrySector || 'Automotive & Manufacturing');
+  }, [user]);
 
   const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (!fullName.trim()) return setError('Please enter your full name.');
-    if (!phone.trim()) return setError('Please enter a valid phone number.');
+    if (loading) return;
 
-    // Validate phone number format (at least 8 digits)
-    const cleanPhone = phone.replace(/[^\d+]/g, '');
-    if (cleanPhone.length < 8) {
+    const cleanFullName = fullName.trim();
+    if (!cleanFullName) return setError('Please enter your full name.');
+    if (cleanFullName.length > 150) return setError('Full name must not exceed 150 characters.');
+
+    const cleanPhoneInput = phone.trim();
+    if (!cleanPhoneInput) return setError('Please enter a valid phone number.');
+
+    const normalizedPhone = cleanPhoneInput.replace(/[\s()-]/g, '');
+    if (!/^\+?[1-9]\d{7,14}$/.test(normalizedPhone)) {
       return setError('Please enter a valid phone number format (e.g. +91 98765 43210).');
     }
 
@@ -79,40 +110,73 @@ export default function Profile() {
       ? (customDesignation.trim() || user?.designation || 'Dean, SpoRIC')
       : (designation === 'Other' ? (customDesignation.trim() || 'Professional') : designation);
 
+    if (finalDesignation.length > 150) {
+      return setError('Designation must not exceed 150 characters.');
+    }
+
+    const cleanOrg = organization.trim();
+    if (cleanOrg.length > 255) {
+      return setError('Organization name must not exceed 255 characters.');
+    }
+
     setLoading(true);
     setError('');
     setSuccess('');
 
-    const updatedUser = {
-      ...user,
-      fullName: fullName.trim(),
-      name: fullName.trim(),
-      phone: phone.trim(),
-      designation: finalDesignation,
-      organization: organization.trim() || 'Individual',
-      industrySector: user?.industrySector || industrySector,
-      updatedAt: new Date().toISOString(),
-    };
-
     try {
-      // 1. Save locally
-      localStorage.setItem('sporic_user', JSON.stringify(updatedUser));
-      window.dispatchEvent(new Event('storage'));
+      await updateProfile({
+        fullName: cleanFullName,
+        phone: normalizedPhone,
+        designation: finalDesignation,
+        organization: cleanOrg || null,
+        industrySector: isAdmin ? (user?.industrySector ?? null) : (industrySector || null),
+      });
 
-      // 2. Dispatch to backend API
-      if (api && typeof api.updateProfile === 'function') {
-        await api.updateProfile(updatedUser).catch(() => null);
-      }
-
-      setUser(updatedUser);
       setLoading(false);
       setSuccess('✓ Profile saved successfully! Your details are up-to-date.');
       setTimeout(() => setSuccess(''), 4000);
     } catch (err) {
       setLoading(false);
+      if (err?.status === 401) {
+        navigate('/login?redirect=/profile', { replace: true });
+        return;
+      }
       setError(err.message || 'Failed to save profile changes.');
     }
   };
+
+  if (isInitializing) {
+    return (
+      <div className={styles.profilePage}>
+        <section className={styles.section}>
+          <div className="container">
+            <div className={styles.profileCard}>
+              <p>Loading your profile...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (isUnavailable && !user) {
+    return (
+      <div className={styles.profilePage}>
+        <section className={styles.section}>
+          <div className="container">
+            <div className={styles.profileCard}>
+              <div className={styles.errorBanner}>
+                Unable to verify your session with the server. Please check your connection and try again.
+              </div>
+              <button type="button" className={styles.saveBtn} onClick={() => retrySessionRestore()}>
+                Retry Connection
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   if (!user) return null;
 
@@ -286,12 +350,14 @@ export default function Profile() {
                           onChange={(e) => setIndustrySector(e.target.value)}
                           className={styles.select}
                         >
-                          <option value="Automotive & Manufacturing">Automotive & Manufacturing</option>
-                          <option value="Information Technology & Software">Information Technology & Software</option>
-                          <option value="Renewable Energy & Power">Renewable Energy & Power</option>
-                          <option value="Banking & Financial Services">Banking & Financial Services</option>
-                          <option value="Higher Education & Research">Higher Education & Research</option>
-                          <option value="Consulting & Corporate Strategy">Consulting & Corporate Strategy</option>
+                          {STANDARD_INDUSTRY_SECTORS.map((sector) => (
+                            <option key={sector} value={sector}>
+                              {sector}
+                            </option>
+                          ))}
+                          {industrySector && !STANDARD_INDUSTRY_SECTORS.includes(industrySector) && (
+                            <option value={industrySector}>{industrySector}</option>
+                          )}
                         </select>
                       </div>
                     </div>

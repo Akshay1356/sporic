@@ -1,6 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import api from '../services/api';
 import { getAllCorporateTrainings, getAcademicYearFromDate } from '../data/corporateTrainingOrganizedData';
 import styles from './CorporateTraining.module.css';
 
@@ -55,22 +54,12 @@ export default function CorporateTraining() {
     return sorted[0] || 'All';
   });
 
-  // Sync latest records on mount and upon any custom/storage events
+  // Read static public corporate training records directly (backend CMS endpoints not yet implemented)
   const loadTrainings = () => {
-    // 1. Immediately read latest storage or static records
     const local = getAllCorporateTrainings();
     if (local && local.length > 0) {
       setTrainings(local);
     }
-    // 2. Refresh from backend / Supabase if available without blocking
-    api.getCorporateTrainings()
-      .then((res) => {
-        const list = res?.data || (Array.isArray(res) ? res : null);
-        if (Array.isArray(list) && list.length > 0) {
-          setTrainings(list);
-        }
-      })
-      .catch(() => {});
   };
 
   useEffect(() => {

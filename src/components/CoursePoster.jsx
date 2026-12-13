@@ -1,33 +1,23 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getDefaultCourseImage } from '../services/courseService';
 import styles from './CoursePoster.module.css';
-
-// Curated high-res background photography matched to course categories
-const categoryBackgrounds = {
-  'Industry 4.0': 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?q=80&w=1200&auto=format&fit=crop',
-  'Electric Vehicles': 'https://images.unsplash.com/photo-1593941707882-a5bba14938c7?q=80&w=1200&auto=format&fit=crop',
-  'Design': 'https://images.unsplash.com/photo-1581291518857-4e27b48ff24e?q=80&w=1200&auto=format&fit=crop',
-  'Optics': 'https://images.unsplash.com/photo-1507413245164-6160d8298b31?q=80&w=1200&auto=format&fit=crop',
-  'Manufacturing': 'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?q=80&w=1200&auto=format&fit=crop',
-  'Renewable Energy': 'https://images.unsplash.com/photo-1509391365360-2e959784a276?q=80&w=1200&auto=format&fit=crop',
-  'Construction Technology': 'https://images.unsplash.com/photo-1541888946425-d0fbb18086f6?q=80&w=1200&auto=format&fit=crop',
-  'ADAS': 'https://images.unsplash.com/photo-1617788138017-80ad40651399?q=80&w=1200&auto=format&fit=crop',
-  'Quantum Computing': 'https://images.unsplash.com/photo-1635070041078-e363dbe005cb?q=80&w=1200&auto=format&fit=crop',
-  'Simulation': 'https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?q=80&w=1200&auto=format&fit=crop',
-  'Operations Management': 'https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?q=80&w=1200&auto=format&fit=crop',
-  'Finance': 'https://images.unsplash.com/photo-1611974789855-9c2a0a7236a3?q=80&w=1200&auto=format&fit=crop',
-  'Marketing': 'https://images.unsplash.com/photo-1460925895917-afdab827c52f?q=80&w=1200&auto=format&fit=crop',
-  'Data Science': 'https://images.unsplash.com/photo-1551288049-bebda4e38f71?q=80&w=1200&auto=format&fit=crop',
-  'Leadership & Personality': 'https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?q=80&w=1200&auto=format&fit=crop',
-};
-
-const defaultBg = 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=1200&auto=format&fit=crop';
 
 export default function CoursePoster({ course, className = '' }) {
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
-  // Background image based on category
-  const bgImage = categoryBackgrounds[course?.category] || defaultBg;
+  // Use backend course image if available, otherwise neutral existing institutional domain image
+  const bgImage = course?.image || getDefaultCourseImage(course?.domain);
+  const categoryLabel = String(course?.category || '').replace(/^:\s*/, '').trim();
+  const hasCertification =
+    typeof course?.hasCertification === 'boolean'
+      ? course.hasCertification
+      : Array.isArray(course?.features) &&
+        course.features.some((f) =>
+          /\bcertific(?:ate|ation)\s+of\s+completion\b/i.test(String(f))
+        );
+  const certificationText = course?.certificationText || 'Certificate of Completion';
+  const hasCoordinator = Boolean(course?.contactPerson || course?.contactEmail || course?.contactNumber);
 
   // Keyboard navigation for lightbox
   useEffect(() => {
@@ -92,10 +82,13 @@ export default function CoursePoster({ course, className = '' }) {
           {/* Poster Center Headline */}
           <div className={styles.posterBody}>
             <div className={styles.domainPill}>
-              {course.domain} • {course.category}
+              {course.domain}
+              {categoryLabel ? ` • ${categoryLabel}` : ''}
             </div>
             <h2 className={styles.posterTitle}>{course.title}</h2>
-            <p className={styles.posterTagline}>{course.shortDescription}</p>
+            {course.shortDescription && (
+              <p className={styles.posterTagline}>{course.shortDescription}</p>
+            )}
 
             {/* Key Outcomes / Highlights */}
             {Array.isArray(course.learn) && course.learn.filter(Boolean).length > 0 && (
@@ -110,22 +103,31 @@ export default function CoursePoster({ course, className = '' }) {
             )}
           </div>
 
-          {/* Poster Footer Metadata */}
-          <div className={styles.posterFooter}>
-            <div className={styles.footerMetaCol}>
-              <span className={styles.metaLabel}>Duration</span>
-              <span className={styles.metaVal}>{course.hours} Hours</span>
-            </div>
-            <div className={styles.footerMetaCol}>
-              <span className={styles.metaLabel}>Mode</span>
-              <span className={styles.metaVal} style={{ textTransform: 'capitalize' }}>
-                {course.mode}
-              </span>
-            </div>
-            <div className={styles.footerMetaCol}>
-              <span className={styles.metaLabel}>Certification</span>
-              <span className={styles.metaVal}>VIT Certified</span>
-            </div>
+          {/* Poster Footer Metadata (Duration, Mode, and Certification only when supported) */}
+          <div
+            className={styles.posterFooter}
+            style={hasCertification ? undefined : { gridTemplateColumns: 'repeat(2, 1fr)' }}
+          >
+            {course.hours && (
+              <div className={styles.footerMetaCol}>
+                <span className={styles.metaLabel}>Duration</span>
+                <span className={styles.metaVal}>{course.hours} Hours</span>
+              </div>
+            )}
+            {course.mode && (
+              <div className={styles.footerMetaCol}>
+                <span className={styles.metaLabel}>Mode</span>
+                <span className={styles.metaVal} style={{ textTransform: 'capitalize' }}>
+                  {course.mode}
+                </span>
+              </div>
+            )}
+            {hasCertification && (
+              <div className={styles.footerMetaCol}>
+                <span className={styles.metaLabel}>Certification</span>
+                <span className={styles.metaVal}>{certificationText}</span>
+              </div>
+            )}
           </div>
 
           {/* Hover Zoom Hint */}
@@ -216,17 +218,22 @@ export default function CoursePoster({ course, className = '' }) {
                     </div>
                     <div className={styles.modalCourseCodeBox}>
                       <span className={styles.modalCourseCode}>{course.id}</span>
-                      <span className={styles.modalModeTag}>{course.mode.toUpperCase()}</span>
+                      {course.mode && (
+                        <span className={styles.modalModeTag}>{course.mode.toUpperCase()}</span>
+                      )}
                     </div>
                   </div>
 
                   {/* Body Content */}
                   <div className={styles.modalPosterBody}>
                     <span className={styles.modalDomainBadge}>
-                      {course.domain} › {course.category}
+                      {course.domain}
+                      {categoryLabel ? ` › ${categoryLabel}` : ''}
                     </span>
                     <h1 className={styles.modalPosterTitle}>{course.title}</h1>
-                    <p className={styles.modalTagline}>{course.shortDescription}</p>
+                    {course.shortDescription && (
+                      <p className={styles.modalTagline}>{course.shortDescription}</p>
+                    )}
 
                     {/* Learn Highlights Grid */}
                     {Array.isArray(course.learn) && course.learn.filter(Boolean).length > 0 && (
@@ -262,22 +269,33 @@ export default function CoursePoster({ course, className = '' }) {
                     )}
                   </div>
 
-                  {/* Footer Details */}
+                  {/* Footer Details (no fabricated coordinator/certification or prices/dates) */}
                   <div className={styles.modalPosterFooter}>
-                    <div className={styles.modalFooterItem}>
-                      <span className={styles.footerLabel}>TRAINING DURATION</span>
-                      <span className={styles.footerHighlight}>{course.hours} Hours</span>
-                    </div>
-                    <div className={styles.modalFooterItem}>
-                      <span className={styles.footerLabel}>COORDINATOR</span>
-                      <span className={styles.footerHighlight}>{course.contactPerson}</span>
-                      <span className={styles.footerSub}>{course.contactEmail}</span>
-                    </div>
-                    <div className={styles.modalFooterItem}>
-                      <span className={styles.footerLabel}>CERTIFICATION</span>
-                      <span className={styles.footerHighlight}>Certificate of Completion</span>
-                      <span className={styles.footerSub}>SpoRIC, VIT Chennai</span>
-                    </div>
+                    {course.hours && (
+                      <div className={styles.modalFooterItem}>
+                        <span className={styles.footerLabel}>TRAINING DURATION</span>
+                        <span className={styles.footerHighlight}>{course.hours} Hours</span>
+                      </div>
+                    )}
+                    {hasCoordinator && (
+                      <div className={styles.modalFooterItem}>
+                        <span className={styles.footerLabel}>COORDINATOR</span>
+                        {course.contactPerson && (
+                          <span className={styles.footerHighlight}>{course.contactPerson}</span>
+                        )}
+                        {(course.contactEmail || course.contactNumber) && (
+                          <span className={styles.footerSub}>
+                            {[course.contactEmail, course.contactNumber].filter(Boolean).join(' • ')}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {hasCertification && (
+                      <div className={styles.modalFooterItem}>
+                        <span className={styles.footerLabel}>CERTIFICATION</span>
+                        <span className={styles.footerHighlight}>{certificationText}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </motion.div>

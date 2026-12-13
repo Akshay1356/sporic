@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { saveCourseEnquiry } from '../data/courses';
-import api from '../services/api';
+import { useAuth } from '../hooks/useAuth';
 import styles from './CourseEnquiryModal.module.css';
 
-export default function CourseEnquiryModal({ course, isOpen, onClose, onSuccess }) {
-  const [currentUser, setCurrentUser] = useState(null);
+const UNAVAILABLE_ENQUIRY_MESSAGE =
+  'Online course enquiry submission is currently unavailable. Please contact the course coordinator or SpoRIC directly using the verified institutional email or phone details below.';
+
+export default function CourseEnquiryModal({ course, isOpen, onClose }) {
+  const { user: currentUser, isAuthenticated } = useAuth();
 
   // Form fields
   const [name, setName] = useState('');
@@ -16,93 +18,29 @@ export default function CourseEnquiryModal({ course, isOpen, onClose, onSuccess 
   const [queryType, setQueryType] = useState('Course Information');
   const [message, setMessage] = useState('');
 
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
 
-  // Load active logged-in user profile on open
+  // Load active backend-verified user profile on open
   useEffect(() => {
     if (!isOpen) {
-      setSuccess(false);
       setError('');
       return;
     }
 
-    const stored = localStorage.getItem('sporic_user');
-    if (stored) {
-      try {
-        const u = JSON.parse(stored);
-        setCurrentUser(u);
-        setName(u.fullName || u.name || '');
-        setEmail(u.email || '');
-        setPhone(u.phone || '');
-        setDesignation(u.designation || '');
-        setOrganization(u.organization || u.company || '');
-      } catch {
-        setCurrentUser(null);
-      }
+    if (isAuthenticated && currentUser) {
+      setName(currentUser.fullName || currentUser.name || '');
+      setEmail(currentUser.email || '');
+      setPhone(currentUser.phone || '');
+      setDesignation(currentUser.designation || '');
+      setOrganization(currentUser.organization || currentUser.company || '');
     }
-  }, [isOpen]);
+  }, [isOpen, isAuthenticated, currentUser]);
 
   if (!isOpen || !course) return null;
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim() || !phone.trim() || !message.trim()) {
-      setError('Please fill in your Name, Email, Phone Number, and your Enquiry message.');
-      return;
-    }
-
-    // Validate phone (at least 8 digits)
-    const cleanPhone = phone.replace(/[^\d+]/g, '');
-    if (cleanPhone.length < 8) {
-      setError('Please enter a valid phone number (e.g. +91 98765 43210).');
-      return;
-    }
-
-    setLoading(true);
-    setError('');
-
-    const enquiryPayload = {
-      courseId: course.id,
-      courseTitle: course.title,
-      courseCategory: course.category,
-      domain: course.domain,
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone.trim(),
-      designation: designation.trim() || 'Professional / Student',
-      organization: organization.trim() || 'Individual',
-      queryType,
-      message: message.trim(),
-      userId: currentUser?.id || null,
-    };
-
-    try {
-      // 1. Save locally to courses enquiry engine
-      saveCourseEnquiry(enquiryPayload);
-
-      // 2. Dispatch to backend API / Serverless enquiry handler if available
-      await api
-        .request('/enquiries', {
-          method: 'POST',
-          body: JSON.stringify(enquiryPayload),
-        })
-        .catch(() => null);
-
-      setLoading(false);
-      setSuccess(true);
-      if (onSuccess) onSuccess();
-
-      setTimeout(() => {
-        onClose();
-        setSuccess(false);
-        setMessage('');
-      }, 2500);
-    } catch (err) {
-      setLoading(false);
-      setError(err.message || 'Failed to submit enquiry. Please try again.');
-    }
+    setError(UNAVAILABLE_ENQUIRY_MESSAGE);
   };
 
   return (
@@ -128,16 +66,27 @@ export default function CourseEnquiryModal({ course, isOpen, onClose, onSuccess 
           </div>
 
           <div className={styles.modalBody}>
-            {success ? (
-              <div className={styles.successBanner}>
-                <div className={styles.successIcon}>✓</div>
-                <h3 className={styles.successTitle}>Enquiry Submitted Successfully!</h3>
-                <p className={styles.successText}>
-                  Thank you, <strong>{name}</strong>. The VIT-TEC course coordinator will contact you at <strong>{phone}</strong> / <strong>{email}</strong> regarding your query.
-                </p>
-              </div>
-            ) : (
               <form onSubmit={handleSubmit} className={styles.form}>
+                <div
+                  role="status"
+                  style={{
+                    background: '#EFF6FF',
+                    border: '1px solid #BFDBFE',
+                    borderRadius: '8px',
+                    padding: '0.75rem 0.9rem',
+                    fontSize: '0.84rem',
+                    color: '#1E3A8A',
+                    lineHeight: 1.5,
+                    marginBottom: '0.75rem',
+                  }}
+                >
+                  <div>{UNAVAILABLE_ENQUIRY_MESSAGE}</div>
+                  <div style={{ marginTop: '0.35rem', fontWeight: 600 }}>
+                    {course.contactEmail || 'deancc.sporic@vit.ac.in'}
+                    {' • '}
+                    {course.contactNumber || '044 3993 1196 / 73587 82571'}
+                  </div>
+                </div>
                 {currentUser ? (
                   <div className={styles.userNotice}>
                     <svg
@@ -256,15 +205,20 @@ export default function CourseEnquiryModal({ course, isOpen, onClose, onSuccess 
               </div>
 
               <div className={styles.actions}>
-                <button type="button" onClick={onClose} className={styles.cancelBtn} disabled={loading}>
-                  Cancel
+                <button type="button" onClick={onClose} className={styles.cancelBtn}>
+                  Close
                 </button>
-                <button type="submit" className={styles.submitBtn} disabled={loading}>
-                  {loading ? 'Submitting Enquiry...' : 'Submit Course Enquiry'}
+                <button
+                  type="submit"
+                  className={styles.submitBtn}
+                  disabled
+                  aria-disabled="true"
+                  style={{ opacity: 0.6, cursor: 'not-allowed' }}
+                >
+                  Online Submission Unavailable
                 </button>
               </div>
             </form>
-          )}
           </div>
         </motion.div>
       </div>

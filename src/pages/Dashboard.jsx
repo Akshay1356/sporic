@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
 import GlassCard from '../components/GlassCard';
 import AdminModal from '../components/AdminModal';
 import modalStyles from '../components/AdminModal.module.css';
@@ -25,64 +26,25 @@ import {
   XIcon,
 } from '../components/DashboardIcons';
 import {
-  getAllCourses,
-  saveNewCourse,
-  deleteCustomCourse,
-  DOMAINS,
-  COURSE_STATUS,
   getAllEnquiries,
   getUserEnquiries,
-  updateEnquiryStatus,
   getUserInterestedCourseIds,
 } from '../data/courses';
 import {
-  saveSyllabusPdf,
-  getSyllabusPdf,
-  deleteSyllabusPdf,
-} from '../services/syllabusStorage';
-import {
-  getAllGalleryItems,
-  saveGalleryItem,
-  updateGalleryItem,
-  deleteGalleryItem,
-  GALLERY_CATEGORIES,
-} from '../data/galleryData';
-import {
-  getAllBanners,
-  saveBanner,
-  updateBanner,
-  deleteBanner,
-  toggleBannerActive,
-  moveBanner,
-} from '../data/bannersData';
-import {
-  getAllPreviousPrograms,
-  savePreviousProgram,
-  updatePreviousProgram,
-  deletePreviousProgram,
-} from '../data/previousPrograms';
-import {
-  getAllCorporateTrainings,
-  saveCorporateTraining,
-  updateCorporateTraining,
-  deleteCorporateTraining,
-  getAcademicYearFromDate,
-} from '../data/corporateTrainingOrganizedData';
-import {
-  getAllTestimonials,
-  saveTestimonial,
-  updateTestimonial,
-  deleteTestimonial,
-} from '../data/testimonialsData';
-import {
-  getNaacData,
-  updateNaacData,
-  getAllRankings,
-  saveRanking,
-  updateRanking,
-  deleteRanking,
-} from '../data/rankingsData';
-import api from '../services/api';
+  courseService,
+  COURSE_DOMAINS,
+  COURSE_STATUS,
+  ADMIN_COURSE_STATUSES,
+  COURSE_MODES,
+  isComingSoonCourse,
+  haveAdminCourseServerFieldsChanged,
+} from '../services/courseService';
+import { getAllGalleryItems, GALLERY_CATEGORIES } from '../data/galleryData';
+import { getAllBanners } from '../data/bannersData';
+import { getAllPreviousPrograms } from '../data/previousPrograms';
+import { getAllCorporateTrainings, getAcademicYearFromDate } from '../data/corporateTrainingOrganizedData';
+import { getAllTestimonials } from '../data/testimonialsData';
+import { getNaacData, getAllRankings } from '../data/rankingsData';
 import CourseContentEditor from '../components/CourseContentEditor';
 import {
   getDefaultLearnItems,
@@ -92,24 +54,45 @@ import {
 } from '../utils/courseContentHelpers';
 import styles from './Dashboard.module.css';
 
+const ADMIN_TABS = new Set([
+  'overview',
+  'courses',
+  'corporate-training',
+  'enquiries',
+  'programs',
+  'gallery',
+  'banners',
+  'users',
+  'testimonials',
+  'rankings',
+]);
+const STUDENT_TABS = new Set(['my-courses', 'courses', 'saved-courses', 'my-queries']);
+const BACKEND_MUTATION_UNSUPPORTED_MSG =
+  'This administrative write operation is not supported by the current Spring Boot backend yet. No server or local changes were applied.';
+
 export default function Dashboard() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const urlTab = searchParams.get('tab');
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(urlTab || 'overview');
+  const { user, role, isAuthenticated, isInitializing, isUnavailable, retrySessionRestore } = useAuth();
+  const isAdmin = Boolean(isAuthenticated && user && role === 'ADMIN');
+  const [activeTab, setActiveTab] = useState('my-courses');
 
-  // Admin Data states
-  const [analytics, setAnalytics] = useState(null);
+  // Admin Data states (courses come from authoritative Spring Boot backend; unsupported CMS/telemetry remain isolated)
+  const [analytics] = useState(null);
   const [coursesList, setCoursesList] = useState([]);
+  const [coursesLoading, setCoursesLoading] = useState(false);
+  const [coursesError, setCoursesError] = useState('');
+  const [courseSearch, setCourseSearch] = useState('');
+  const [courseDomainFilter, setCourseDomainFilter] = useState('All');
+  const [courseStatusFilter, setCourseStatusFilter] = useState('All');
   const [galleryList, setGalleryList] = useState([]);
   const [bannersList, setBannersList] = useState([]);
   const [programsList, setProgramsList] = useState([]);
   const [corporateTrainingsList, setCorporateTrainingsList] = useState([]);
   const [enquiriesList, setEnquiriesList] = useState([]);
-  const [usersList, setUsersList] = useState([]);
-  const [paymentsList, setPaymentsList] = useState([]);
+  const [usersList] = useState([]);
+  const [paymentsList] = useState([]);
 
   // Student Data states
   const [userEnquiries, setUserEnquiries] = useState([]);
@@ -117,6 +100,7 @@ export default function Dashboard() {
 
   // Notifications / feedback
   const [actionSuccess, setActionSuccess] = useState('');
+  const [actionError, setActionError] = useState('');
 
   // Corporate Training CMS states (ADMIN ONLY)
   const [showCorporateTrainingModal, setShowCorporateTrainingModal] = useState(false);
@@ -134,34 +118,34 @@ export default function Dashboard() {
   const [trainingSearch, setTrainingSearch] = useState('');
   const [trainingYearFilter, setTrainingYearFilter] = useState('All');
 
-  // Course edit / add modal states
+  // Course edit / add / delete modal states (authoritative Spring Boot CRUD)
   const [editingCourse, setEditingCourse] = useState(null);
+  const [openingEditId, setOpeningEditId] = useState('');
+  const [confirmStaleOverwrite, setConfirmStaleOverwrite] = useState(false);
   const [editTitle, setEditTitle] = useState('');
-  const [editDomain, setEditDomain] = useState(DOMAINS.TECHNOLOGY);
+  const [editDomain, setEditDomain] = useState(COURSE_DOMAINS.TECHNOLOGY);
   const [editCategory, setEditCategory] = useState('');
   const [editHours, setEditHours] = useState(20);
   const [editMode, setEditMode] = useState('online');
-  const [editPrice, setEditPrice] = useState(4999);
   const [editStatus, setEditStatus] = useState(COURSE_STATUS.OPEN);
   const [editShortDescription, setEditShortDescription] = useState('');
   const [editTrainer, setEditTrainer] = useState('');
-  const [editDeadline, setEditDeadline] = useState('2026-11-15');
+  const [editKeywordsText, setEditKeywordsText] = useState('');
+  const [editContactPerson, setEditContactPerson] = useState('');
+  const [editContactEmail, setEditContactEmail] = useState('');
+  const [editContactNumber, setEditContactNumber] = useState('');
   const [editLearn, setEditLearn] = useState(getDefaultLearnItems());
   const [editModules, setEditModules] = useState(getDefaultModuleItems());
   const [editFeatures, setEditFeatures] = useState(getDefaultFeatureItems());
   const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editCourseError, setEditCourseError] = useState('');
+
+  const [deletingCourse, setDeletingCourse] = useState(null);
+  const [deleteCourseSubmitting, setDeleteCourseSubmitting] = useState(false);
+  const [deleteCourseError, setDeleteCourseError] = useState('');
 
   const [showAddModal, setShowAddModal] = useState(false);
-  const [courseImagePreview, setCourseImagePreview] = useState('');
-  const [courseImageError, setCourseImageError] = useState('');
-  const [editImagePreview, setEditImagePreview] = useState('');
-  const [editImageError, setEditImageError] = useState('');
-  const [courseSyllabusFile, setCourseSyllabusFile] = useState(null);
-  const [courseSyllabusError, setCourseSyllabusError] = useState('');
-  const [editSyllabusFile, setEditSyllabusFile] = useState(null);
-  const [editSyllabusInfo, setEditSyllabusInfo] = useState(null);
-  const [editSyllabusRemove, setEditSyllabusRemove] = useState(false);
-  const [editSyllabusError, setEditSyllabusError] = useState('');
+  const [addCourseError, setAddCourseError] = useState('');
   const [newCourseLearn, setNewCourseLearn] = useState(getDefaultLearnItems());
   const [newCourseModules, setNewCourseModules] = useState(getDefaultModuleItems());
   const [newCourseFeatures, setNewCourseFeatures] = useState(getDefaultFeatureItems());
@@ -170,19 +154,16 @@ export default function Dashboard() {
     id: '',
     title: '',
     shortDescription: '',
-    domain: DOMAINS.TECHNOLOGY,
-    category: 'Industry 4.0',
+    domain: COURSE_DOMAINS.TECHNOLOGY,
+    category: '',
     hours: 20,
     mode: 'online',
-    price: 4999,
     status: COURSE_STATUS.OPEN,
-    registrationDeadline: '2026-11-15',
-    startDate: '2026-11-20',
-    trainer: 'SpoRIC Certified Specialist',
-    image: 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=800&auto=format&fit=crop',
-    contactPerson: 'Dean, SpoRIC',
-    contactEmail: 'deancc.sporic@vit.ac.in',
-    contactNumber: '73587 82571',
+    trainer: '',
+    keywordsText: '',
+    contactPerson: '',
+    contactEmail: '',
+    contactNumber: '',
   });
 
   // Gallery CMS modal states (ADMIN ONLY)
@@ -299,9 +280,48 @@ export default function Dashboard() {
     });
   };
 
-  const refreshAllData = () => {
-    const allC = getAllCourses();
-    setCoursesList(allC);
+  const notifyUnsupportedMutation = (setModalError = null) => {
+    const message = BACKEND_MUTATION_UNSUPPORTED_MSG;
+    if (typeof setModalError === 'function') {
+      setModalError(message);
+    }
+    setActionError(message);
+    setTimeout(() => setActionError(''), 6000);
+  };
+
+  const notifyActionSuccess = (message) => {
+    setActionError('');
+    setActionSuccess(message);
+    setTimeout(() => setActionSuccess(''), 6000);
+  };
+
+  const loadBackendCourses = useCallback(
+    async ({ force = false } = {}) => {
+      setCoursesLoading(true);
+      setCoursesError('');
+      try {
+        const fetched = isAdmin
+          ? await courseService.fetchAdminCourses({ force })
+          : await courseService.fetchCourses({ force });
+        setCoursesList(fetched);
+        if (user?.email) {
+          const savedIds = getUserInterestedCourseIds(user.email);
+          setSavedCourses(fetched.filter((c) => savedIds.includes(c.id)));
+        }
+        return fetched;
+      } catch (err) {
+        const msg = err?.message || 'Unable to load courses from the Spring Boot backend.';
+        setCoursesError(msg);
+        return [];
+      } finally {
+        setCoursesLoading(false);
+      }
+    },
+    [isAdmin, user]
+  );
+
+  const refreshAllData = useCallback(() => {
+    loadBackendCourses({ force: false });
 
     const allG = getAllGalleryItems();
     setGalleryList(allG);
@@ -329,14 +349,31 @@ export default function Dashboard() {
 
     if (user?.email) {
       setUserEnquiries(getUserEnquiries(user.email));
-      const savedIds = getUserInterestedCourseIds(user.email);
-      setSavedCourses(allC.filter((c) => savedIds.includes(c.id)));
+    } else {
+      setUserEnquiries([]);
+      setSavedCourses([]);
     }
-  };
+  }, [loadBackendCourses, user]);
 
   useEffect(() => {
-    refreshAllData();
-  }, [user]);
+    if (!isInitializing && !isUnavailable && !isAuthenticated) {
+      navigate('/login?redirect=/dashboard', { replace: true });
+    }
+  }, [isAuthenticated, isInitializing, isUnavailable, navigate]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      setActiveTab(urlTab && ADMIN_TABS.has(urlTab) ? urlTab : 'overview');
+    } else {
+      setActiveTab(urlTab && STUDENT_TABS.has(urlTab) ? urlTab : 'my-courses');
+    }
+  }, [isAdmin, urlTab]);
+
+  useEffect(() => {
+    if (isAuthenticated && user) {
+      refreshAllData();
+    }
+  }, [isAuthenticated, user, refreshAllData]);
 
   useEffect(() => {
     const handleTestimonialsUpdate = () => {
@@ -358,338 +395,236 @@ export default function Dashboard() {
     };
   }, []);
 
-  useEffect(() => {
-    async function loadUserData() {
-      const storedUser = localStorage.getItem('sporic_user');
-      const token = api.getToken();
+  // --- COURSE MANAGEMENT HANDLERS (SPRING BOOT BACKEND) ---
+  const resetNewCourseModal = () => {
+    setNewCourse({
+      id: '',
+      title: '',
+      shortDescription: '',
+      domain: COURSE_DOMAINS.TECHNOLOGY,
+      category: '',
+      hours: 20,
+      mode: 'online',
+      status: COURSE_STATUS.OPEN,
+      trainer: '',
+      keywordsText: '',
+      contactPerson: '',
+      contactEmail: '',
+      contactNumber: '',
+    });
+    setNewCourseLearn(getDefaultLearnItems());
+    setNewCourseModules(getDefaultModuleItems());
+    setNewCourseFeatures(getDefaultFeatureItems());
+    setAddCourseError('');
+  };
 
-      if (!token && !storedUser) {
-        navigate('/login');
-        return;
-      }
+  const handleOpenAddCourseModal = () => {
+    if (!isAdmin) return;
+    resetNewCourseModal();
+    setShowAddModal(true);
+  };
 
-      try {
-        const meRes = await api.getMe().catch(() => null);
-        if (meRes?.data?.user) {
-          setUser(meRes.data.user);
-          localStorage.setItem('sporic_user', JSON.stringify(meRes.data.user));
-          fetchRoleSpecificData(meRes.data.user);
-        } else if (storedUser) {
-          const parsed = JSON.parse(storedUser);
-          setUser(parsed);
-          fetchRoleSpecificData(parsed);
-        } else {
-          navigate('/login');
-        }
-      } catch {
-        if (storedUser) {
-          const parsed = JSON.parse(storedUser);
-          setUser(parsed);
-          fetchRoleSpecificData(parsed);
-        } else {
-          navigate('/login');
-        }
-      } finally {
-        setLoading(false);
-      }
-    }
+  const populateEditFormFromBackendCourse = (backendCourse) => {
+    setEditingCourse(backendCourse);
+    setConfirmStaleOverwrite(false);
+    setEditCourseError('');
+    setEditTitle(backendCourse.title || '');
+    setEditDomain(backendCourse.domain || COURSE_DOMAINS.TECHNOLOGY);
+    setEditCategory(backendCourse.category || '');
+    setEditHours(backendCourse.hours || 1);
+    setEditMode((backendCourse.mode || 'online').toLowerCase());
+    setEditStatus(backendCourse.status || COURSE_STATUS.OPEN);
+    setEditShortDescription(backendCourse.shortDescription || '');
+    setEditTrainer(backendCourse.trainer || '');
+    setEditKeywordsText(
+      Array.isArray(backendCourse.keywords) ? backendCourse.keywords.join(', ') : ''
+    );
+    setEditContactPerson(backendCourse.contactPerson || '');
+    setEditContactEmail(backendCourse.contactEmail || '');
+    setEditContactNumber(backendCourse.contactNumber || '');
 
-    loadUserData();
-  }, [navigate]);
-
-  async function fetchRoleSpecificData(currentUser) {
-    if (currentUser?.role === 'ADMIN') {
-      try {
-        const [analyticsRes, usersRes, paymentsRes] = await Promise.all([
-          api.getAnalytics().catch(() => null),
-          api.request('/admin/users').catch(() => null),
-          api.request('/admin/payments').catch(() => null),
-        ]);
-
-        if (analyticsRes?.data) setAnalytics(analyticsRes.data);
-        if (usersRes?.data) setUsersList(usersRes.data);
-        if (paymentsRes?.data) setPaymentsList(paymentsRes.data);
-      } catch (e) {
-        console.warn('Admin load warning:', e);
-      }
-    }
-    refreshAllData();
-  }
-
-  // --- COURSE MANAGEMENT HANDLERS ---
-  const startEditingCourse = (c) => {
-    setEditingCourse(c);
-    setEditTitle(c.title || '');
-    setEditDomain(c.domain || DOMAINS.TECHNOLOGY);
-    setEditCategory(c.category || '');
-    setEditHours(c.hours || 20);
-    setEditMode(c.mode || 'online');
-    setEditPrice(c.price !== undefined ? c.price : 4999);
-    setEditStatus(c.status || COURSE_STATUS.OPEN);
-    setEditShortDescription(c.shortDescription || '');
-    setEditTrainer(c.trainer || '');
-    setEditDeadline(c.registrationDeadline || '2026-11-15');
-    setEditImagePreview(c.image || '');
-    setEditImageError('');
-    setEditSyllabusFile(null);
-    setEditSyllabusRemove(false);
-    setEditSyllabusError('');
-    if (c.syllabusPdf) {
-      setEditSyllabusInfo(c.syllabusPdf);
-    } else {
-      getSyllabusPdf(c.id).then((stored) => {
-        if (stored) {
-          setEditSyllabusInfo({ name: stored.name, size: stored.size });
-        } else {
-          setEditSyllabusInfo(null);
-        }
-      }).catch(() => setEditSyllabusInfo(null));
-    }
-
-    const popLearn = Array.isArray(c.learn) && c.learn.length > 0
-      ? c.learn.map((str, idx) => ({ id: `edit_learn_${idx}_${Date.now()}`, value: str }))
+    const popLearn = Array.isArray(backendCourse.learn) && backendCourse.learn.length > 0
+      ? backendCourse.learn.map((str, idx) => ({ id: `edit_learn_${idx}_${Date.now()}`, value: str }))
       : getDefaultLearnItems();
     setEditLearn(popLearn);
 
-    const popModules = Array.isArray(c.modules) && c.modules.length > 0
-      ? c.modules.map((m, idx) => {
-          if (typeof m === 'object' && m !== null) {
-            return {
-              id: `edit_mod_${idx}_${Date.now()}`,
-              title: sanitizeModuleTitle(m.title || ''),
-              description: m.description || '',
-            };
-          }
-          return {
-            id: `edit_mod_${idx}_${Date.now()}`,
-            title: sanitizeModuleTitle(String(m || '')),
-            description: '',
-          };
-        })
+    const popModules = Array.isArray(backendCourse.modules) && backendCourse.modules.length > 0
+      ? backendCourse.modules.map((m, idx) => ({
+          id: `edit_mod_${idx}_${Date.now()}`,
+          title: typeof m === 'object' && m !== null ? String(m.title || '') : sanitizeModuleTitle(String(m || '')),
+          description: typeof m === 'object' && m !== null ? String(m.description || '') : '',
+        }))
       : getDefaultModuleItems();
     setEditModules(popModules);
 
-    const popFeatures = Array.isArray(c.features) && c.features.length > 0
-      ? c.features.map((str, idx) => ({ id: `edit_feat_${idx}_${Date.now()}`, value: str }))
+    const popFeatures = Array.isArray(backendCourse.features) && backendCourse.features.length > 0
+      ? backendCourse.features.map((str, idx) => ({ id: `edit_feat_${idx}_${Date.now()}`, value: str }))
       : getDefaultFeatureItems();
     setEditFeatures(popFeatures);
   };
 
+  const startEditingCourse = async (courseSummary) => {
+    if (!isAdmin || !courseSummary?.id || openingEditId) return;
+    setOpeningEditId(courseSummary.id);
+    setActionError('');
+    try {
+      const authoritativeCourse = await courseService.fetchAdminCourseById(courseSummary.id, {
+        force: true,
+      });
+      populateEditFormFromBackendCourse(authoritativeCourse);
+    } catch (err) {
+      setActionError(err?.message || `Unable to load course "${courseSummary.id}" for editing.`);
+    } finally {
+      setOpeningEditId('');
+    }
+  };
+
   const handleUpdateCourse = async (e) => {
     e.preventDefault();
-    if (!editingCourse) return;
-    if (!editTitle.trim()) {
-      alert('Course title is required.');
-      return;
-    }
+    if (!isAdmin || !editingCourse || editSubmitting) return;
 
+    setEditCourseError('');
     setEditSubmitting(true);
-    const all = getAllCourses();
-    const target = all.find((c) => c.id === editingCourse.id) || editingCourse;
-
-    let updatedSyllabusPdf = target.syllabusPdf;
-
-    if (editSyllabusFile) {
-      try {
-        await saveSyllabusPdf(target.id, editSyllabusFile);
-        updatedSyllabusPdf = {
-          name: editSyllabusFile.name,
-          size: editSyllabusFile.size,
-          updatedAt: new Date().toISOString(),
-        };
-      } catch (err) {
-        console.error('Failed to update syllabus PDF in storage:', err);
-      }
-    } else if (editSyllabusRemove) {
-      try {
-        await deleteSyllabusPdf(target.id);
-        updatedSyllabusPdf = null;
-      } catch (err) {
-        console.error('Failed to remove syllabus PDF from storage:', err);
-      }
-    }
-
-    const cleanLearn = editLearn
-      .map((item) => item.value.trim())
-      .filter(Boolean);
-
-    const cleanModules = editModules
-      .map((item) => ({
-        title: sanitizeModuleTitle(item.title),
-        description: item.description.trim(),
-      }))
-      .filter((item) => item.title || item.description);
-
-    const cleanFeatures = editFeatures
-      .map((item) => item.value.trim())
-      .filter(Boolean);
-
-    const updated = {
-      ...target,
-      title: editTitle.trim(),
-      domain: editDomain,
-      category: editCategory.trim() || target.category,
-      hours: parseInt(editHours, 10) || target.hours || 20,
-      mode: editMode || target.mode,
-      price: parseFloat(editPrice) || target.price,
-      status: editStatus,
-      shortDescription: editShortDescription.trim() || target.shortDescription,
-      trainer: editTrainer.trim() || target.trainer,
-      registrationDeadline: editDeadline || target.registrationDeadline,
-      image: editImagePreview || target.image,
-      learn: cleanLearn,
-      modules: cleanModules,
-      features: cleanFeatures,
-      isCustom: true,
-    };
-
-    if (updatedSyllabusPdf) {
-      updated.syllabusPdf = updatedSyllabusPdf;
-    } else {
-      delete updated.syllabusPdf;
-    }
-
-    saveNewCourse(updated);
-
-    let serverSaved = false;
     try {
-      const apiRes = await api.updateCourse(target.id, updated);
-      serverSaved = Boolean(apiRes?.serverSaved);
-    } catch {
-      serverSaved = false;
-    }
+      // Best-effort pre-submit concurrent change check (backend currently lacks version/ETag)
+      if (!confirmStaleOverwrite) {
+        let latestServerCourse = null;
+        try {
+          latestServerCourse = await courseService.fetchAdminCourseById(editingCourse.id, {
+            force: true,
+          });
+        } catch (fetchErr) {
+          if (fetchErr?.status === 404 || fetchErr?.code === 'COURSE_NOT_FOUND') {
+            setEditCourseError(
+              'This course no longer exists on the server. Close this modal and refresh the list.'
+            );
+            await loadBackendCourses({ force: true });
+            return;
+          }
+          // Non-404 pre-check errors stop cleanly rather than overwriting blind
+          setEditCourseError(
+            fetchErr?.message || 'Unable to verify latest server record before saving.'
+          );
+          return;
+        }
 
-    refreshAllData();
-    setEditingCourse(null);
-    setEditImagePreview('');
-    setEditImageError('');
-    setEditSyllabusFile(null);
-    setEditSyllabusInfo(null);
-    setEditSyllabusRemove(false);
-    setEditSyllabusError('');
-    setEditSubmitting(false);
+        if (haveAdminCourseServerFieldsChanged(editingCourse, latestServerCourse)) {
+          setConfirmStaleOverwrite(true);
+          setEditCourseError(
+            'Warning: This course was modified on the server since you opened Edit. Click "Overwrite & Save Changes" to confirm saving your edits, or Cancel to reload.'
+          );
+          return;
+        }
+      }
 
-    if (serverSaved) {
-      setActionSuccess(`✓ Course '${updated.title}' updated on server and saved locally.`);
-    } else {
-      setActionSuccess(`✓ Course '${updated.title}' updated locally (offline / local development mode).`);
+      const keywords = String(editKeywordsText || '')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+
+      const updatedCourse = await courseService.updateAdminCourse(
+        editingCourse.id,
+        {
+          title: editTitle,
+          domain: editDomain,
+          category: editCategory,
+          hours: Number(editHours),
+          mode: editMode,
+          status: editStatus,
+          shortDescription: editShortDescription,
+          trainer: editTrainer,
+          keywords,
+          contactPerson: editContactPerson,
+          contactEmail: editContactEmail,
+          contactNumber: editContactNumber,
+          learn: editLearn.map((item) => item.value),
+          modules: editModules.map((mod) => ({
+            title: mod.title,
+            description: mod.description ?? '',
+          })),
+          features: editFeatures.map((item) => item.value),
+        },
+        editingCourse
+      );
+
+      setEditingCourse(null);
+      setConfirmStaleOverwrite(false);
+      await loadBackendCourses({ force: true });
+      notifyActionSuccess(`Course "${updatedCourse.title}" (${updatedCourse.id}) updated successfully.`);
+    } catch (err) {
+      setEditCourseError(err?.message || 'Unable to save course updates.');
+    } finally {
+      setEditSubmitting(false);
     }
-    setTimeout(() => setActionSuccess(''), 4000);
   };
 
   const handleCreateNewCourse = async (e) => {
     e.preventDefault();
-    if (!newCourse.title || !newCourse.category) {
-      alert('Please enter a course title and select a category.');
-      return;
-    }
+    if (!isAdmin || newCourseSubmitting) return;
 
-    let generatedId = newCourse.id.trim().toUpperCase();
-    if (!generatedId) {
-      const prefix =
-        newCourse.domain === DOMAINS.TECHNOLOGY
-          ? 'TECH'
-          : newCourse.domain === DOMAINS.MANAGEMENT
-          ? 'MGMT'
-          : 'LEAD';
-      generatedId = `${prefix}${Math.floor(100 + Math.random() * 900)}`;
-    }
-
-    const cleanLearn = newCourseLearn
-      .map((item) => item.value.trim())
-      .filter(Boolean);
-
-    const cleanModules = newCourseModules
-      .map((item) => ({
-        title: sanitizeModuleTitle(item.title),
-        description: item.description.trim(),
-      }))
-      .filter((item) => item.title || item.description);
-
-    const cleanFeatures = newCourseFeatures
-      .map((item) => item.value.trim())
-      .filter(Boolean);
-
-    const courseRecord = {
-      id: generatedId,
-      title: newCourse.title.trim(),
-      shortDescription:
-        newCourse.shortDescription.trim() || `Professional executive training in ${newCourse.category}`,
-      domain: newCourse.domain,
-      category: newCourse.category,
-      hours: parseInt(newCourse.hours, 10) || 20,
-      mode: newCourse.mode,
-      price: parseFloat(newCourse.price) || 4999,
-      status: newCourse.status || COURSE_STATUS.OPEN,
-      registrationDeadline: newCourse.registrationDeadline || '2026-11-15',
-      startDate: newCourse.startDate || '2026-11-20',
-      trainer: newCourse.trainer || 'SpoRIC Certified Specialist',
-      image: courseImagePreview || newCourse.image || 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?q=80&w=800&auto=format&fit=crop',
-      contactPerson: newCourse.contactPerson || 'Dean, SpoRIC',
-      contactEmail: newCourse.contactEmail || 'deancc.sporic@vit.ac.in',
-      contactNumber: newCourse.contactNumber || '73587 82571',
-      learn: cleanLearn,
-      modules: cleanModules,
-      features: cleanFeatures,
-      sessions: [{ batch: 1, date: newCourse.startDate || '2026-11-20' }],
-      isCustom: true,
-    };
-
+    setAddCourseError('');
     setNewCourseSubmitting(true);
-
-    if (courseSyllabusFile) {
-      try {
-        await saveSyllabusPdf(generatedId, courseSyllabusFile);
-        courseRecord.syllabusPdf = {
-          name: courseSyllabusFile.name,
-          size: courseSyllabusFile.size,
-          updatedAt: new Date().toISOString(),
-        };
-      } catch (err) {
-        console.error('Failed to save syllabus PDF in storage:', err);
-      }
-    }
-
-    saveNewCourse(courseRecord);
-
-    let serverSaved = false;
     try {
-      const apiRes = await api.createCourse(courseRecord);
-      serverSaved = Boolean(apiRes?.serverSaved);
-    } catch {
-      serverSaved = false;
-    }
+      const keywords = String(newCourse.keywordsText || '')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
 
-    refreshAllData();
-    setShowAddModal(false);
-    setCourseImagePreview('');
-    setCourseImageError('');
-    setCourseSyllabusFile(null);
-    setCourseSyllabusError('');
-    setNewCourseLearn(getDefaultLearnItems());
-    setNewCourseModules(getDefaultModuleItems());
-    setNewCourseFeatures(getDefaultFeatureItems());
-    setNewCourseSubmitting(false);
+      const createdCourse = await courseService.createAdminCourse({
+        id: newCourse.id,
+        title: newCourse.title,
+        domain: newCourse.domain,
+        category: newCourse.category,
+        hours: Number(newCourse.hours),
+        mode: newCourse.mode,
+        status: newCourse.status,
+        shortDescription: newCourse.shortDescription,
+        trainer: newCourse.trainer,
+        keywords,
+        contactPerson: newCourse.contactPerson,
+        contactEmail: newCourse.contactEmail,
+        contactNumber: newCourse.contactNumber,
+        learn: newCourseLearn.map((item) => item.value),
+        modules: newCourseModules.map((mod) => ({
+          title: mod.title,
+          description: mod.description ?? '',
+        })),
+        features: newCourseFeatures.map((item) => item.value),
+      });
 
-    if (serverSaved) {
-      setActionSuccess(`✓ Course '${courseRecord.title}' (${courseRecord.id}) published to server and saved locally!`);
-    } else {
-      setActionSuccess(`✓ Course '${courseRecord.title}' (${courseRecord.id}) saved locally (offline / local development mode).`);
+      setShowAddModal(false);
+      resetNewCourseModal();
+      await loadBackendCourses({ force: true });
+      notifyActionSuccess(`Course "${createdCourse.title}" (${createdCourse.id}) created successfully.`);
+    } catch (err) {
+      setAddCourseError(err?.message || 'Unable to create course.');
+    } finally {
+      setNewCourseSubmitting(false);
     }
-    setTimeout(() => setActionSuccess(''), 5000);
   };
 
-  const handleDeleteCourse = async (courseId) => {
-    if (window.confirm(`Are you sure you want to remove course ${courseId}?`)) {
-      try {
-        await deleteSyllabusPdf(courseId);
-      } catch (err) {
-        console.warn('Failed to delete syllabus PDF:', err);
-      }
-      deleteCustomCourse(courseId);
-      refreshAllData();
-      setActionSuccess(`Course ${courseId} removed.`);
-      setTimeout(() => setActionSuccess(''), 4000);
+  const openDeleteCourseModal = (courseItem) => {
+    if (!isAdmin || !courseItem?.id) return;
+    setDeleteCourseError('');
+    setDeletingCourse(courseItem);
+  };
+
+  const handleConfirmDeleteCourse = async () => {
+    if (!isAdmin || !deletingCourse?.id || deleteCourseSubmitting) return;
+
+    setDeleteCourseError('');
+    setDeleteCourseSubmitting(true);
+    try {
+      const targetTitle = deletingCourse.title;
+      const targetId = deletingCourse.id;
+      await courseService.deleteAdminCourse(targetId);
+      setDeletingCourse(null);
+      await loadBackendCourses({ force: true });
+      notifyActionSuccess(`Course "${targetTitle}" (${targetId}) deleted from catalog.`);
+    } catch (err) {
+      setDeleteCourseError(err?.message || 'Unable to delete course.');
+    } finally {
+      setDeleteCourseSubmitting(false);
     }
   };
 
@@ -735,145 +670,20 @@ export default function Dashboard() {
     }
   };
 
-  const handleCourseImageFileChange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      setCourseImageError('Unsupported file format. Please upload JPG, PNG, or WEBP images.');
-      return;
-    }
-
-    setCourseImageError('');
-    try {
-      const compressed = await compressImageFile(file);
-      setCourseImagePreview(compressed);
-    } catch {
-      setCourseImageError('Failed to process image. Try another file.');
-    }
-  };
-
-  const handleEditCourseImageFileChange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      setEditImageError('Unsupported file format. Please upload JPG, PNG, or WEBP images.');
-      return;
-    }
-
-    setEditImageError('');
-    try {
-      const compressed = await compressImageFile(file);
-      setEditImagePreview(compressed);
-    } catch {
-      setEditImageError('Failed to process image. Try another file.');
-    }
-  };
-
-  const handleCourseSyllabusFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-      setCourseSyllabusError('Invalid file type. Please upload a PDF file (.pdf).');
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      setCourseSyllabusError('File size exceeds 10MB limit. Please upload a smaller PDF.');
-      return;
-    }
-
-    setCourseSyllabusError('');
-    setCourseSyllabusFile(file);
-  };
-
-  const handleRemoveCourseSyllabus = () => {
-    setCourseSyllabusFile(null);
-    setCourseSyllabusError('');
-  };
-
-  const handleEditSyllabusFileChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-      setEditSyllabusError('Invalid file type. Please upload a PDF file (.pdf).');
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      setEditSyllabusError('File size exceeds 10MB limit. Please upload a smaller PDF.');
-      return;
-    }
-
-    setEditSyllabusError('');
-    setEditSyllabusFile(file);
-    setEditSyllabusRemove(false);
-  };
-
   const handleSavePhotoSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!photoImagePreview) return setPhotoError('Please upload an image.');
     if (!photoDesc.trim()) return setPhotoError('Please enter a description.');
 
-    setPhotoSaving(true);
-    setPhotoError('');
-
-    try {
-      if (editingPhoto) {
-        const updated = updateGalleryItem(editingPhoto.id, {
-          title: photoTitle.trim() || 'Corporate Training Activity',
-          description: photoDesc.trim(),
-          category: photoCategory,
-          companyName: photoCompany.trim(),
-          src: photoImagePreview,
-          imageUrl: photoImagePreview,
-        });
-        await api.updateGalleryItem(editingPhoto.id, updated).catch(() => null);
-        setActionSuccess('Photo updated successfully.');
-      } else {
-        const newRecord = {
-          id: `gal_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-          title: photoTitle.trim() || 'Corporate Training Activity',
-          description: photoDesc.trim(),
-          category: photoCategory,
-          companyName: photoCompany.trim(),
-          src: photoImagePreview,
-          imageUrl: photoImagePreview,
-          createdAt: new Date().toISOString(),
-          createdBy: user?.email || 'admin.sporic@vit.ac.in',
-        };
-        saveGalleryItem(newRecord);
-        await api.addGalleryItem(newRecord).catch(() => null);
-        setActionSuccess('✓ Photo added to Gallery CMS!');
-      }
-
-      refreshAllData();
-      setShowPhotoModal(false);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setPhotoError(err.message || 'Failed to save photo.');
-    } finally {
-      setPhotoSaving(false);
-    }
+    setPhotoSaving(false);
+    notifyUnsupportedMutation(setPhotoError);
   };
 
   const handleConfirmDeletePhoto = async () => {
-    if (!deletingPhotoItem) return;
-    try {
-      deleteGalleryItem(deletingPhotoItem.id);
-      await api.deleteGalleryItem(deletingPhotoItem.id).catch(() => null);
-      refreshAllData();
-      setActionSuccess('Photo removed from Gallery.');
-      setDeletingPhotoItem(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Failed to delete: ${err.message}`);
-    }
+    if (!isAdmin || !deletingPhotoItem) return;
+    setDeletingPhotoItem(null);
+    notifyUnsupportedMutation();
   };
 
   // --- BANNER CMS HANDLERS (ADMIN ONLY) ---
@@ -924,72 +734,28 @@ export default function Dashboard() {
 
   const handleSaveBannerSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!bannerImagePreview) return setBannerError('Please upload a banner image.');
     if (!bannerTitle.trim()) return setBannerError('Please enter a banner title.');
 
-    setBannerSaving(true);
-    setBannerError('');
-
-    try {
-      const record = {
-        title: bannerTitle.trim(),
-        alt: bannerAlt.trim() || bannerTitle.trim(),
-        description: bannerDesc.trim(),
-        src: bannerImagePreview,
-        imageUrl: bannerImagePreview,
-        isActive: bannerActive,
-        order: parseInt(bannerOrder, 10) || 1,
-      };
-
-      if (editingBanner) {
-        updateBanner(editingBanner.id, record);
-        setActionSuccess('Banner updated successfully.');
-      } else {
-        saveBanner({ ...record, createdAt: new Date().toISOString() });
-        setActionSuccess('✓ Banner added to the homepage Hero!');
-      }
-
-      refreshAllData();
-      setShowBannerModal(false);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setBannerError(err.message || 'Failed to save banner.');
-    } finally {
-      setBannerSaving(false);
-    }
+    setBannerSaving(false);
+    notifyUnsupportedMutation(setBannerError);
   };
 
   const handleConfirmDeleteBanner = () => {
-    if (!deletingBannerItem) return;
-    try {
-      deleteBanner(deletingBannerItem.id);
-      refreshAllData();
-      setActionSuccess('Banner removed from homepage Hero.');
-      setDeletingBannerItem(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Failed to delete banner: ${err.message}`);
-    }
+    if (!isAdmin || !deletingBannerItem) return;
+    setDeletingBannerItem(null);
+    notifyUnsupportedMutation();
   };
 
-  const handleToggleBannerActive = (banner) => {
-    try {
-      toggleBannerActive(banner.id);
-      refreshAllData();
-      setActionSuccess(banner.isActive !== false ? 'Banner deactivated.' : 'Banner activated.');
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Failed to update banner status: ${err.message}`);
-    }
+  const handleToggleBannerActive = () => {
+    if (!isAdmin) return;
+    notifyUnsupportedMutation();
   };
 
-  const handleMoveBanner = (banner, direction) => {
-    try {
-      moveBanner(banner.id, direction);
-      refreshAllData();
-    } catch (err) {
-      alert(`Failed to reorder banner: ${err.message}`);
-    }
+  const handleMoveBanner = () => {
+    if (!isAdmin) return;
+    notifyUnsupportedMutation();
   };
 
   // --- PREVIOUS PROGRAMS CMS HANDLERS (ADMIN ONLY) ---
@@ -1036,55 +802,19 @@ export default function Dashboard() {
 
   const handleSaveProgramSubmit = (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!progTitle.trim() || !progDesc.trim()) {
       setProgError('Please enter a Program Title and Description.');
       return;
     }
 
-    const outcomesArray = progOutcomes
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const record = {
-      title: progTitle.trim(),
-      category: progCategory,
-      clientOrCohort: progClient.trim() || 'Corporate Trainees',
-      date: progDate.trim() || `${progYear}`,
-      year: progYear.trim(),
-      participantsCount: progCount.trim() || 'Corporate Cohort',
-      description: progDesc.trim(),
-      outcomes: outcomesArray,
-      image: progImage || '/gallery/lucas_tvs_management_program.jpg',
-    };
-
-    try {
-      if (editingProgram) {
-        updatePreviousProgram(editingProgram.id, record);
-        setActionSuccess(`✓ Program '${progTitle}' updated successfully.`);
-      } else {
-        savePreviousProgram(record);
-        setActionSuccess(`✓ Landmark Program '${progTitle}' published to About page!`);
-      }
-      refreshAllData();
-      setShowProgramModal(false);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setProgError(err.message || 'Failed to save previous program.');
-    }
+    notifyUnsupportedMutation(setProgError);
   };
 
   const handleConfirmDeleteProgram = () => {
-    if (!deletingProgram) return;
-    try {
-      deletePreviousProgram(deletingProgram.id);
-      refreshAllData();
-      setActionSuccess('Previous program removed.');
-      setDeletingProgram(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Delete failed: ${err.message}`);
-    }
+    if (!isAdmin || !deletingProgram) return;
+    setDeletingProgram(null);
+    notifyUnsupportedMutation();
   };
 
   // --- CORPORATE TRAINING HANDLERS (ADMIN ONLY) ---
@@ -1140,6 +870,7 @@ export default function Dashboard() {
 
   const handleSaveCorporateTrainingSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!trainingStartDate || !trainingSchool || !trainingTitle.trim() || !trainingCompany.trim()) {
       setTrainingError('Please fill Start Date, School, Title, and Company Name.');
       return;
@@ -1151,51 +882,14 @@ export default function Dashboard() {
       return;
     }
 
-    setTrainingSaving(true);
-    setTrainingError('');
-
-    try {
-      const dataPayload = {
-        startDate: trainingStartDate,
-        endDate: trainingEndDate || undefined,
-        school: trainingSchool.trim().toUpperCase(),
-        trainers: cleanTrainers.join('; '),
-        title: trainingTitle.trim(),
-        company: trainingCompany.trim(),
-        description: trainingDescription.trim() || undefined,
-        year: getAcademicYearFromDate(trainingStartDate),
-      };
-
-      if (editingCorporateTraining) {
-        await api.updateCorporateTraining(editingCorporateTraining.id, dataPayload);
-        setActionSuccess(`✓ Corporate training '${trainingTitle}' updated successfully.`);
-      } else {
-        await api.addCorporateTraining(dataPayload);
-        setActionSuccess(`✓ Corporate training '${trainingTitle}' added successfully.`);
-      }
-
-      refreshAllData();
-      setShowCorporateTrainingModal(false);
-      setEditingCorporateTraining(null);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setTrainingError(`Save failed: ${err.message}`);
-    } finally {
-      setTrainingSaving(false);
-    }
+    setTrainingSaving(false);
+    notifyUnsupportedMutation(setTrainingError);
   };
 
   const handleConfirmDeleteCorporateTraining = async () => {
-    if (!deletingCorporateTraining) return;
-    try {
-      await api.deleteCorporateTraining(deletingCorporateTraining.id);
-      refreshAllData();
-      setActionSuccess('Corporate training record removed.');
-      setDeletingCorporateTraining(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Delete failed: ${err.message}`);
-    }
+    if (!isAdmin || !deletingCorporateTraining) return;
+    setDeletingCorporateTraining(null);
+    notifyUnsupportedMutation();
   };
 
   // --- TESTIMONIALS HANDLERS (ADMIN ONLY) ---
@@ -1221,52 +915,20 @@ export default function Dashboard() {
 
   const handleSaveTestimonialSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!testimonialQuote.trim() || !testimonialName.trim() || !testimonialCompany.trim()) {
       setTestimonialError('Please enter quote, executive name, and company.');
       return;
     }
 
-    setTestimonialSaving(true);
-    setTestimonialError('');
-
-    try {
-      const payload = {
-        quote: testimonialQuote.trim(),
-        name: testimonialName.trim(),
-        designation: testimonialDesignation.trim() || 'Corporate Executive',
-        company: testimonialCompany.trim(),
-      };
-
-      if (editingTestimonial) {
-        await api.updateTestimonial(editingTestimonial.id, payload);
-        setActionSuccess(`✓ Testimonial from '${testimonialName}' updated successfully.`);
-      } else {
-        await api.addTestimonial(payload);
-        setActionSuccess(`✓ Testimonial from '${testimonialName}' added successfully.`);
-      }
-
-      refreshAllData();
-      setShowTestimonialModal(false);
-      setEditingTestimonial(null);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setTestimonialError(`Save failed: ${err.message}`);
-    } finally {
-      setTestimonialSaving(false);
-    }
+    setTestimonialSaving(false);
+    notifyUnsupportedMutation(setTestimonialError);
   };
 
   const handleConfirmDeleteTestimonial = async () => {
-    if (!deletingTestimonial) return;
-    try {
-      await api.deleteTestimonial(deletingTestimonial.id);
-      refreshAllData();
-      setActionSuccess('Corporate testimonial deleted successfully.');
-      setDeletingTestimonial(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Delete failed: ${err.message}`);
-    }
+    if (!isAdmin || !deletingTestimonial) return;
+    setDeletingTestimonial(null);
+    notifyUnsupportedMutation();
   };
 
   // --- RANKINGS & NAAC HANDLERS (ADMIN ONLY) ---
@@ -1296,54 +958,20 @@ export default function Dashboard() {
 
   const handleSaveRankingSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!rankingAgency.trim() || !rankingValue.trim() || !rankingCategory.trim()) {
       setRankingError('Please fill Agency, Rank / Position, and Category.');
       return;
     }
 
-    setRankingSaving(true);
-    setRankingError('');
-
-    try {
-      const payload = {
-        agency: rankingAgency.trim(),
-        year: rankingYear.trim() || undefined,
-        rank: rankingValue.trim(),
-        category: rankingCategory.trim(),
-        scope: rankingScope || 'National',
-        description: rankingDesc.trim() || undefined,
-      };
-
-      if (editingRanking) {
-        await api.updateRanking(editingRanking.id, payload);
-        setActionSuccess(`✓ Ranking record '${rankingAgency}' updated successfully.`);
-      } else {
-        await api.addRanking(payload);
-        setActionSuccess(`✓ Ranking record '${rankingAgency}' added successfully.`);
-      }
-
-      refreshAllData();
-      setShowRankingModal(false);
-      setEditingRanking(null);
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setRankingError(`Save failed: ${err.message}`);
-    } finally {
-      setRankingSaving(false);
-    }
+    setRankingSaving(false);
+    notifyUnsupportedMutation(setRankingError);
   };
 
   const handleConfirmDeleteRanking = async () => {
-    if (!deletingRanking) return;
-    try {
-      await api.deleteRanking(deletingRanking.id);
-      refreshAllData();
-      setActionSuccess('Ranking record removed.');
-      setDeletingRanking(null);
-      setTimeout(() => setActionSuccess(''), 4000);
-    } catch (err) {
-      alert(`Delete failed: ${err.message}`);
-    }
+    if (!isAdmin || !deletingRanking) return;
+    setDeletingRanking(null);
+    notifyUnsupportedMutation();
   };
 
   const handleOpenEditNaac = () => {
@@ -1360,45 +988,23 @@ export default function Dashboard() {
 
   const handleSaveNaacSubmit = async (e) => {
     e.preventDefault();
+    if (!isAdmin) return;
     if (!naacGrade.trim() || !naacScore.trim()) {
       setNaacError('Please enter NAAC Grade and CGPA score.');
       return;
     }
 
-    setNaacSaving(true);
-    setNaacError('');
-
-    try {
-      const payload = {
-        agency: naacAgency.trim() || 'NAAC',
-        fullName: naacFullName.trim() || 'National Assessment and Accreditation Council',
-        grade: naacGrade.trim(),
-        score: naacScore.trim(),
-        cycle: naacCycle.trim(),
-        description: naacDesc.trim(),
-      };
-
-      await api.updateNaac(payload);
-      refreshAllData();
-      setShowNaacModal(false);
-      setActionSuccess('✓ NAAC Accreditation record updated successfully.');
-      setTimeout(() => setActionSuccess(''), 5000);
-    } catch (err) {
-      setNaacError(`Save failed: ${err.message}`);
-    } finally {
-      setNaacSaving(false);
-    }
+    setNaacSaving(false);
+    notifyUnsupportedMutation(setNaacError);
   };
 
   // --- ENQUIRIES HANDLER ---
-  const handleUpdateQueryStatus = (enquiryId, newStatus) => {
-    updateEnquiryStatus(enquiryId, newStatus);
-    refreshAllData();
-    setActionSuccess(`Enquiry status updated to ${newStatus}.`);
-    setTimeout(() => setActionSuccess(''), 4000);
+  const handleUpdateQueryStatus = () => {
+    if (!isAdmin) return;
+    notifyUnsupportedMutation();
   };
 
-  if (loading) {
+  if (isInitializing) {
     return (
       <div className={styles.dashboardContainer} style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <div style={{ textAlign: 'center' }}>
@@ -1411,13 +1017,43 @@ export default function Dashboard() {
     );
   }
 
-  const isAdmin = user?.role === 'ADMIN';
+  if (isUnavailable && !user) {
+    return (
+      <div className={styles.dashboardContainer} style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ textAlign: 'center', maxWidth: '480px', padding: '2rem' }}>
+          <h2>Authentication Service Unavailable</h2>
+          <p style={{ color: '#64748B', marginBottom: '1.25rem' }}>
+            Unable to verify your session with the backend server. Please check your connection and try again.
+          </p>
+          <button type="button" className="btn btn-primary" onClick={() => retrySessionRestore()}>
+            Retry Session Check
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-  // Domain breakdown for Overview
-  const techCoursesCount = coursesList.filter((c) => c.domain === DOMAINS.TECHNOLOGY || c.domain === 'Technology').length;
-  const mgmtCoursesCount = coursesList.filter((c) => c.domain === DOMAINS.MANAGEMENT || c.domain === 'Management').length;
-  const leadCoursesCount = coursesList.filter((c) => c.domain === DOMAINS.LEADERSHIP || c.domain === 'Leadership & Personality' || c.domain === 'Personality').length;
+  if (!isAuthenticated || !user) {
+    return null;
+  }
+
+  // Domain breakdown & filters derived strictly from live backend courses
+  const techCoursesCount = coursesList.filter((c) => c.domain === COURSE_DOMAINS.TECHNOLOGY).length;
+  const mgmtCoursesCount = coursesList.filter((c) => c.domain === COURSE_DOMAINS.MANAGEMENT).length;
+  const leadCoursesCount = coursesList.filter((c) => c.domain === COURSE_DOMAINS.LEADERSHIP).length;
   const totalCoursesCount = coursesList.length || 1;
+  const adminCourseCategories = Array.from(
+    new Set(coursesList.map((c) => c.category).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+  const filteredAdminCourses = coursesList.filter((c) => {
+    if (courseDomainFilter !== 'All' && c.domain !== courseDomainFilter) return false;
+    if (courseStatusFilter !== 'All' && c.status !== courseStatusFilter) return false;
+    const q = courseSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [c.id, c.title, c.category, c.domain, c.trainer]
+      .filter(Boolean)
+      .some((val) => String(val).toLowerCase().includes(q));
+  });
 
   return (
     <div className={styles.dashboardContainer}>
@@ -1446,11 +1082,7 @@ export default function Dashboard() {
             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
               {isAdmin ? (
                 <>
-                  <button className="btn btn-primary" style={{ fontSize: '0.85rem' }} onClick={() => {
-                    setCourseImagePreview('');
-                    setCourseImageError('');
-                    setShowAddModal(true);
-                  }}>
+                  <button className="btn btn-primary" style={{ fontSize: '0.85rem' }} onClick={handleOpenAddCourseModal}>
                     <PlusIcon size={15} />
                     Add Course
                   </button>
@@ -1527,6 +1159,11 @@ export default function Dashboard() {
           {actionSuccess && (
             <div style={{ background: '#ECFDF5', border: '1px solid #6EE7B7', color: '#065F46', padding: '0.85rem 1.25rem', borderRadius: '10px', marginBottom: '1.5rem', fontWeight: 600 }}>
               {actionSuccess}
+            </div>
+          )}
+          {actionError && (
+            <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '0.85rem 1.25rem', borderRadius: '10px', marginBottom: '1.5rem', fontWeight: 600 }}>
+              {actionError}
             </div>
           )}
 
@@ -1616,16 +1253,18 @@ export default function Dashboard() {
                   <div className={styles.overviewStatsGrid}>
                     <div className={styles.statBox}>
                       <div className={styles.statBoxTop}>
-                        <div className={styles.statIconBadge} style={{ background: '#ECFDF5', color: '#059669', borderColor: '#A7F3D0' }}>
+                        <div className={styles.statIconBadge} style={{ background: '#EFF6FF', color: '#0284C7', borderColor: '#BAE6FD' }}>
                           <CreditCardIcon size={20} />
                         </div>
-                        <span className={styles.statStatusBadge} style={{ background: '#ECFDF5', color: '#047857' }}>
-                          ● Razorpay Live
+                        <span className={styles.statStatusBadge} style={{ background: '#F1F5F9', color: '#475569' }}>
+                          Pending Integration
                         </span>
                       </div>
                       <div className={styles.statBoxLabel}>TOTAL PLATFORM REVENUE</div>
-                      <div className={styles.statBoxValue}>₹{(analytics?.totalRevenue || 84990).toLocaleString()}</div>
-                      <div className={styles.statBoxSub}>Verified via Razorpay HMAC</div>
+                      <div className={styles.statBoxValue}>
+                        {analytics?.totalRevenue !== undefined ? `₹${Number(analytics.totalRevenue).toLocaleString()}` : '—'}
+                      </div>
+                      <div className={styles.statBoxSub}>Backend analytics &amp; payment sync pending</div>
                     </div>
 
                     <div className={styles.statBox}>
@@ -1637,9 +1276,9 @@ export default function Dashboard() {
                           3 Domains
                         </span>
                       </div>
-                      <div className={styles.statBoxLabel}>ACTIVE COURSES</div>
+                      <div className={styles.statBoxLabel}>TOTAL COURSES</div>
                       <div className={styles.statBoxValue}>{coursesList.length}</div>
-                      <div className={styles.statBoxSub}>Published on Catalog</div>
+                      <div className={styles.statBoxSub}>Live Backend Catalog</div>
                     </div>
 
                     <div className={styles.statBox}>
@@ -1699,7 +1338,7 @@ export default function Dashboard() {
                         <div className={styles.actionCardIcon}><BookIcon size={22} /></div>
                         <div className={styles.actionCardBody}>
                           <h4 className={styles.actionCardTitle}>Manage Courses</h4>
-                          <p className={styles.actionCardDesc}>Create, edit curriculum, set pricing, and toggle registration status.</p>
+                          <p className={styles.actionCardDesc}>Create, edit curriculum, and manage live backend courses.</p>
                         </div>
                         <span className={styles.actionArrow}>→</span>
                       </div>
@@ -1814,24 +1453,24 @@ export default function Dashboard() {
                     <div className={styles.analyticsCard}>
                       <div className={styles.cardHeaderSmall}>
                         <h4 className={styles.cardHeaderTitle}>SYSTEM INFRASTRUCTURE &amp; SYNC</h4>
-                        <span className={styles.badgeLive}>● Live Operational</span>
+                        <span className={styles.badgeLive}>● Auth Online</span>
                       </div>
                       <div className={styles.sysHealthGrid}>
                         <div className={styles.sysHealthItem}>
-                          <span className={styles.sysHealthLabel}>Application Server</span>
-                          <span className={styles.sysHealthVal} style={{ color: '#059669' }}>Operational (200 OK)</span>
+                          <span className={styles.sysHealthLabel}>Authentication Service</span>
+                          <span className={styles.sysHealthVal} style={{ color: '#059669' }}>Spring Boot JWT Active</span>
                         </div>
                         <div className={styles.sysHealthItem}>
-                          <span className={styles.sysHealthLabel}>Database Storage</span>
-                          <span className={styles.sysHealthVal} style={{ color: '#059669' }}>Active &amp; Persisted</span>
+                          <span className={styles.sysHealthLabel}>CMS &amp; Analytics APIs</span>
+                          <span className={styles.sysHealthVal} style={{ color: '#64748B' }}>Pending Backend Endpoints</span>
                         </div>
                         <div className={styles.sysHealthItem}>
                           <span className={styles.sysHealthLabel}>Payment Gateway</span>
-                          <span className={styles.sysHealthVal} style={{ color: '#059669' }}>Razorpay HMAC Verified</span>
+                          <span className={styles.sysHealthVal} style={{ color: '#64748B' }}>Not Connected Yet</span>
                         </div>
                         <div className={styles.sysHealthItem}>
                           <span className={styles.sysHealthLabel}>Security Clearance</span>
-                          <span className={styles.sysHealthVal} style={{ color: '#2563EB' }}>Admin Clearance Active</span>
+                          <span className={styles.sysHealthVal} style={{ color: '#2563EB' }}>Backend Verified ADMIN</span>
                         </div>
                       </div>
                     </div>
@@ -1843,86 +1482,165 @@ export default function Dashboard() {
               {activeTab === 'courses' && (
                 <GlassCard padding="lg">
                   <CmsSectionHeader
-                    title="Active Course Catalog"
+                    title="Course Catalog Management"
                     description={
                       <>
-                        Courses published here appear on <strong>/courses</strong>, <strong>/technology</strong>, <strong>/management</strong>, and <strong>/personality</strong>.
+                        Live courses managed here synchronize with <strong>/courses</strong>, <strong>/technology</strong>, <strong>/management</strong>, and <strong>/personality</strong>.
                       </>
                     }
                     viewLink="/courses"
                     viewLabel="View Courses"
-                    onAdd={() => {
-                      setCourseImagePreview('');
-                      setCourseImageError('');
-                      setCourseSyllabusFile(null);
-                      setCourseSyllabusError('');
-                      setShowAddModal(true);
-                    }}
+                    onAdd={handleOpenAddCourseModal}
                     addLabel="Add Course"
                   />
 
-                  <div className={styles.tableWrapper}>
-                    <table className={styles.dataTable}>
-                      <thead>
-                        <tr>
-                          <th>Code</th>
-                          <th>Course Title</th>
-                          <th>Department &amp; Category</th>
-                          <th>Status &amp; Deadline</th>
-                          <th>Price (₹)</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {coursesList.map((c) => (
-                          <tr key={c.id}>
-                            <td><strong>{c.id}</strong></td>
-                            <td>
-                              <div style={{ fontWeight: 600, color: '#101828' }}>{c.title}</div>
-                              <div style={{ fontSize: '0.75rem', color: '#667085' }}>{c.hours} hrs • {c.mode}</div>
-                            </td>
-                            <td>
-                              <span style={{ fontSize: '0.78rem', color: '#1D4ED8', background: '#EFF6FF', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 600 }}>
-                                {c.domain} › {c.category}
-                              </span>
-                            </td>
-                            <td>
-                              <div style={{ fontWeight: 700, fontSize: '0.78rem', color: c.status === COURSE_STATUS.OPEN ? '#059669' : '#D97706' }}>
-                                {c.status || COURSE_STATUS.OPEN}
-                              </div>
-                              <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                                Closes: {c.registrationDeadline || 'Ongoing'}
-                              </div>
-                            </td>
-                            <td style={{ fontWeight: 700 }}>₹{c.price || 4999}</td>
-                            <td>
-                              <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                                <Link to={`/courses/${c.id}`} className="btn btn-ghost" style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem' }}>
-                                  View
-                                </Link>
-                                <button
-                                  className="btn btn-secondary"
-                                  style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem' }}
-                                  onClick={() => startEditingCourse(c)}
-                                >
-                                  Edit
-                                </button>
-                                {c.isCustom && (
-                                  <button
-                                    className="btn btn-ghost"
-                                    style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem', color: '#DC2626' }}
-                                    onClick={() => handleDeleteCourse(c.id)}
-                                  >
-                                    Delete
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div style={{ display: 'flex', gap: '0.85rem', marginBottom: '1.25rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      placeholder="Filter by course code, title, category, or trainer..."
+                      value={courseSearch}
+                      onChange={(e) => setCourseSearch(e.target.value)}
+                      style={{ flex: '1 1 250px', padding: '0.55rem 0.85rem', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '0.85rem' }}
+                    />
+                    <select
+                      value={courseDomainFilter}
+                      onChange={(e) => setCourseDomainFilter(e.target.value)}
+                      style={{ padding: '0.55rem 0.85rem', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '0.85rem', fontWeight: 600, color: '#0B2A6F' }}
+                    >
+                      <option value="All">All Domains ({coursesList.length})</option>
+                      <option value={COURSE_DOMAINS.TECHNOLOGY}>Technology ({techCoursesCount})</option>
+                      <option value={COURSE_DOMAINS.MANAGEMENT}>Management ({mgmtCoursesCount})</option>
+                      <option value={COURSE_DOMAINS.LEADERSHIP}>Leadership &amp; Personality ({leadCoursesCount})</option>
+                    </select>
+                    <select
+                      value={courseStatusFilter}
+                      onChange={(e) => setCourseStatusFilter(e.target.value)}
+                      style={{ padding: '0.55rem 0.85rem', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '0.85rem', fontWeight: 600, color: '#0B2A6F' }}
+                    >
+                      <option value="All">All Statuses</option>
+                      {ADMIN_COURSE_STATUSES.map((statusOption) => (
+                        <option key={statusOption} value={statusOption}>{statusOption}</option>
+                      ))}
+                    </select>
+                    <span style={{ fontSize: '0.8rem', color: '#64748B', fontWeight: 600 }}>
+                      Showing {filteredAdminCourses.length} of {coursesList.length}
+                    </span>
                   </div>
+
+                  {coursesError && (
+                    <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '0.85rem 1.15rem', borderRadius: '10px', marginBottom: '1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 600 }}>{coursesError}</span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '0.3rem 0.75rem', fontSize: '0.8rem' }}
+                        onClick={() => loadBackendCourses({ force: true })}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {coursesLoading && coursesList.length === 0 ? (
+                    <div style={{ textAlign: 'center', padding: '2.5rem 1rem', color: '#64748B', fontWeight: 500 }}>
+                      Loading live courses from Spring Boot backend...
+                    </div>
+                  ) : filteredAdminCourses.length === 0 ? (
+                    <div style={{ textAlign: 'center', padding: '2.5rem 1rem', color: '#64748B' }}>
+                      {coursesList.length === 0
+                        ? 'No courses returned by the backend catalog.'
+                        : 'No courses match the active search or filter criteria.'}
+                    </div>
+                  ) : (
+                    <div className={styles.tableWrapper}>
+                      <table className={styles.dataTable}>
+                        <thead>
+                          <tr>
+                            <th>Code</th>
+                            <th>Course Title</th>
+                            <th>Department &amp; Category</th>
+                            <th>Status &amp; Modules</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredAdminCourses.map((c) => {
+                            const isHiddenFromPublic = isComingSoonCourse(c);
+                            const statusColor =
+                              c.status === COURSE_STATUS.OPEN
+                                ? '#059669'
+                                : c.status === COURSE_STATUS.COMPLETED
+                                  ? '#475569'
+                                  : c.status === COURSE_STATUS.CLOSED
+                                    ? '#DC2626'
+                                    : '#D97706';
+
+                            return (
+                              <tr key={c.id}>
+                                <td><strong>{c.id}</strong></td>
+                                <td>
+                                  <div style={{ fontWeight: 600, color: '#101828' }}>{c.title}</div>
+                                  <div style={{ fontSize: '0.75rem', color: '#667085' }}>
+                                    {c.hours} hrs • {c.mode}{c.trainer ? ` • ${c.trainer}` : ''}
+                                  </div>
+                                </td>
+                                <td>
+                                  <span style={{ fontSize: '0.78rem', color: '#1D4ED8', background: '#EFF6FF', padding: '0.2rem 0.5rem', borderRadius: '4px', fontWeight: 600 }}>
+                                    {c.domain} › {c.category}
+                                  </span>
+                                </td>
+                                <td>
+                                  <div style={{ fontWeight: 700, fontSize: '0.78rem', color: statusColor }}>
+                                    {c.status}
+                                  </div>
+                                  <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                                    {Array.isArray(c.modules) ? c.modules.length : 0} modules{isHiddenFromPublic ? ' • Hidden publicly' : ''}
+                                  </div>
+                                </td>
+                                <td>
+                                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                                    {isHiddenFromPublic ? (
+                                      <button
+                                        type="button"
+                                        disabled
+                                        className="btn btn-ghost"
+                                        style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem', opacity: 0.5, cursor: 'not-allowed' }}
+                                        title="Upcoming / Coming Soon courses are excluded from public pages."
+                                      >
+                                        Hidden
+                                      </button>
+                                    ) : (
+                                      <Link to={`/courses/${encodeURIComponent(c.id)}`} className="btn btn-ghost" style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem' }}>
+                                        View
+                                      </Link>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary"
+                                      style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem' }}
+                                      disabled={Boolean(openingEditId)}
+                                      onClick={() => startEditingCourse(c)}
+                                    >
+                                      {openingEditId === c.id ? 'Loading...' : 'Edit'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost"
+                                      style={{ padding: '0.25rem 0.55rem', fontSize: '0.78rem', color: '#DC2626' }}
+                                      disabled={Boolean(openingEditId) || deleteCourseSubmitting}
+                                      onClick={() => openDeleteCourseModal(c)}
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </GlassCard>
               )}
 
@@ -2379,14 +2097,22 @@ export default function Dashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {usersList.map((u) => (
-                          <tr key={u.id}>
-                            <td><strong>{u.name}</strong></td>
-                            <td>{u.email}</td>
-                            <td><span className="tag tag-cyan">{u.role}</span></td>
-                            <td><span style={{ color: '#059669', fontWeight: 700 }}>ACTIVE</span></td>
+                        {usersList.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} style={{ textAlign: 'center', padding: '2rem', color: '#64748B' }}>
+                              Server user management endpoint is not available yet.
+                            </td>
                           </tr>
-                        ))}
+                        ) : (
+                          usersList.map((u) => (
+                            <tr key={u.id}>
+                              <td><strong>{u.name}</strong></td>
+                              <td>{u.email}</td>
+                              <td><span className="tag tag-cyan">{u.role}</span></td>
+                              <td><span style={{ color: '#059669', fontWeight: 700 }}>ACTIVE</span></td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -2705,23 +2431,16 @@ export default function Dashboard() {
                     </Link>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem' }}>
-                    {coursesList.slice(0, 2).map((c) => (
-                      <div key={c.id} style={{ border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1.25rem', background: '#F8FAFC' }}>
-                        <span className="tag tag-cyan" style={{ fontSize: '0.7rem' }}>{c.id}</span>
-                        <h4 style={{ margin: '0.5rem 0 0.25rem', fontSize: '1.05rem', color: '#0F172A' }}>{c.title}</h4>
-                        <p style={{ fontSize: '0.82rem', color: '#64748B', margin: '0 0 1rem' }}>{c.shortDescription}</p>
-                        <div style={{ fontSize: '0.8rem', color: '#0F172A', fontWeight: 600, marginBottom: '0.75rem' }}>
-                          <AwardIcon size={15} /> Trainer: {c.trainer || 'SpoRIC Faculty'}
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontSize: '0.78rem', color: '#059669', fontWeight: 700 }}><CheckIcon size={13} /> Enrolled &amp; Active</span>
-                          <Link to={`/courses/${c.id}`} className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.3rem 0.75rem' }}>
-                            View Syllabus
-                          </Link>
-                        </div>
-                      </div>
-                    ))}
+                  <div style={{ textAlign: 'center', padding: '2.5rem 1rem', color: '#64748B', border: '1px dashed #CBD5E1', borderRadius: '12px', background: '#F8FAFC' }}>
+                    <p style={{ margin: '0 0 0.75rem', fontWeight: 600, color: '#0F172A' }}>
+                      No server-verified enrollments found yet.
+                    </p>
+                    <p style={{ margin: '0 0 1.25rem', fontSize: '0.88rem' }}>
+                      Online course enrollment and payment integration are pending backend implementation.
+                    </p>
+                    <Link to="/courses" className="btn btn-primary">
+                      Browse Training Catalog
+                    </Link>
                   </div>
                 </GlassCard>
               )}
@@ -2918,44 +2637,74 @@ export default function Dashboard() {
       {showAddModal && (
         <AdminModal
           open={showAddModal}
-          onClose={() => setShowAddModal(false)}
+          onClose={() => {
+            if (!newCourseSubmitting) setShowAddModal(false);
+          }}
           title="Add New Training Course"
           onSubmit={handleCreateNewCourse}
+          error={addCourseError}
           submitLabel="Publish Course"
           submitting={newCourseSubmitting}
           submittingLabel="Publishing Course..."
           maxWidth="760px"
         >
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Title *</label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Applied Python Programming for Data Analytics"
-              value={newCourse.title}
-              onChange={(e) => setNewCourse({ ...newCourse, title: e.target.value })}
-              className={modalStyles.input}
-            />
+          <datalist id="admin-course-categories">
+            {adminCourseCategories.map((cat) => (
+              <option key={cat} value={cat} />
+            ))}
+          </datalist>
+
+          <div className={modalStyles.row2}>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Course Code / ID *</label>
+              <input
+                type="text"
+                required
+                maxLength={32}
+                placeholder="e.g. TECH-105"
+                value={newCourse.id}
+                onChange={(e) => setNewCourse({ ...newCourse, id: e.target.value.toUpperCase() })}
+                className={modalStyles.input}
+              />
+              <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
+                Uppercase letters, digits, hyphens, or underscores (immutable after creation).
+              </span>
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Course Title *</label>
+              <input
+                type="text"
+                required
+                maxLength={200}
+                placeholder="e.g. Applied Python Programming for Data Analytics"
+                value={newCourse.title}
+                onChange={(e) => setNewCourse({ ...newCourse, title: e.target.value })}
+                className={modalStyles.input}
+              />
+            </div>
           </div>
 
           <div className={modalStyles.row2}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Department</label>
+              <label className={modalStyles.label}>Department *</label>
               <select
                 value={newCourse.domain}
                 onChange={(e) => setNewCourse({ ...newCourse, domain: e.target.value })}
                 className={modalStyles.select}
               >
-                <option value={DOMAINS.TECHNOLOGY}>Technology</option>
-                <option value={DOMAINS.MANAGEMENT}>Management</option>
-                <option value={DOMAINS.LEADERSHIP}>Leadership & Personality</option>
+                <option value={COURSE_DOMAINS.TECHNOLOGY}>Technology</option>
+                <option value={COURSE_DOMAINS.MANAGEMENT}>Management</option>
+                <option value={COURSE_DOMAINS.LEADERSHIP}>Leadership &amp; Personality</option>
               </select>
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Category</label>
+              <label className={modalStyles.label}>Category *</label>
               <input
                 type="text"
-                placeholder="e.g. Industry 4.0 / Data Science"
+                required
+                maxLength={150}
+                list="admin-course-categories"
+                placeholder="e.g. Data Science & AI"
                 value={newCourse.category}
                 onChange={(e) => setNewCourse({ ...newCourse, category: e.target.value })}
                 className={modalStyles.input}
@@ -2963,122 +2712,121 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Image</label>
-            {courseImageError && (
-              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', padding: '0.5rem 0.8rem', borderRadius: '8px', color: '#B91C1C', fontSize: '0.8rem', marginBottom: '0.5rem' }}>
-                {courseImageError}
-              </div>
-            )}
-            <input type="file" accept="image/*" onChange={handleCourseImageFileChange} className={modalStyles.file} />
-            {courseImagePreview ? (
-              <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'flex-start', gap: '0.6rem' }}>
-                <img src={courseImagePreview} alt="Course image preview" className={modalStyles.preview} style={{ height: '72px' }} />
-                <span style={{ fontSize: '0.72rem', color: '#64748B' }}>Choose another image to replace this preview (JPG / PNG / WEBP).</span>
-              </div>
-            ) : (
-              <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
-                Optional. Upload a course image or use a default thumbnail.
-              </span>
-            )}
-          </div>
-
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Syllabus (PDF)</label>
-            {courseSyllabusError && (
-              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', padding: '0.5rem 0.8rem', borderRadius: '8px', color: '#B91C1C', fontSize: '0.8rem', marginBottom: '0.5rem' }}>
-                {courseSyllabusError}
-              </div>
-            )}
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={handleCourseSyllabusFileChange}
-              className={modalStyles.file}
-            />
-            {courseSyllabusFile ? (
-              <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#F8FAFC', border: '1px solid #E2E8F0', padding: '0.5rem 0.75rem', borderRadius: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <span style={{ fontSize: '1.1rem' }}>📄</span>
-                  <div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#1E293B' }}>{courseSyllabusFile.name}</div>
-                    <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{(courseSyllabusFile.size / (1024 * 1024)).toFixed(2)} MB</div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleRemoveCourseSyllabus}
-                  className="btn btn-ghost"
-                  style={{ color: '#DC2626', fontSize: '0.78rem', padding: '0.2rem 0.5rem' }}
-                >
-                  Remove
-                </button>
-              </div>
-            ) : (
-              <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
-                Upload the course syllabus as a PDF.
-              </span>
-            )}
-          </div>
-
           <div className={modalStyles.row3}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Hours</label>
+              <label className={modalStyles.label}>Hours *</label>
               <input
                 type="number"
+                required
+                min={1}
+                step={1}
                 value={newCourse.hours}
                 onChange={(e) => setNewCourse({ ...newCourse, hours: e.target.value })}
                 className={modalStyles.input}
               />
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Price (₹)</label>
-              <input
-                type="number"
-                value={newCourse.price}
-                onChange={(e) => setNewCourse({ ...newCourse, price: e.target.value })}
-                className={modalStyles.input}
-              />
+              <label className={modalStyles.label}>Delivery Mode *</label>
+              <select
+                value={newCourse.mode}
+                onChange={(e) => setNewCourse({ ...newCourse, mode: e.target.value })}
+                className={modalStyles.select}
+              >
+                {COURSE_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {m.charAt(0).toUpperCase() + m.slice(1)}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Status</label>
+              <label className={modalStyles.label}>Status *</label>
               <select
                 value={newCourse.status}
                 onChange={(e) => setNewCourse({ ...newCourse, status: e.target.value })}
                 className={modalStyles.select}
               >
-                <option value={COURSE_STATUS.OPEN}>Open for Registration</option>
-                <option value={COURSE_STATUS.UPCOMING}>Upcoming</option>
-                <option value={COURSE_STATUS.CLOSED}>Registration Closed</option>
+                {ADMIN_COURSE_STATUSES.map((statusOption) => (
+                  <option key={statusOption} value={statusOption}>
+                    {statusOption}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
 
           <div className={modalStyles.row2}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Registration Deadline</label>
-              <input
-                type="date"
-                value={newCourse.registrationDeadline}
-                onChange={(e) => setNewCourse({ ...newCourse, registrationDeadline: e.target.value })}
-                className={modalStyles.input}
-              />
-            </div>
-            <div className={modalStyles.field}>
               <label className={modalStyles.label}>Trainer / Faculty</label>
               <input
                 type="text"
+                maxLength={200}
                 placeholder="e.g. Dr. A. Sundaram"
                 value={newCourse.trainer}
                 onChange={(e) => setNewCourse({ ...newCourse, trainer: e.target.value })}
                 className={modalStyles.input}
               />
             </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Keywords (comma-separated)</label>
+              <input
+                type="text"
+                placeholder="e.g. Python, Analytics, Machine Learning"
+                value={newCourse.keywordsText}
+                onChange={(e) => setNewCourse({ ...newCourse, keywordsText: e.target.value })}
+                className={modalStyles.input}
+              />
+            </div>
+          </div>
+
+          <div className={modalStyles.row3}>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Name</label>
+              <input
+                type="text"
+                maxLength={150}
+                placeholder="Optional"
+                value={newCourse.contactPerson}
+                onChange={(e) => setNewCourse({ ...newCourse, contactPerson: e.target.value })}
+                className={modalStyles.input}
+              />
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Email</label>
+              <input
+                type="email"
+                maxLength={255}
+                placeholder="Optional"
+                value={newCourse.contactEmail}
+                onChange={(e) => setNewCourse({ ...newCourse, contactEmail: e.target.value })}
+                className={modalStyles.input}
+              />
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Phone</label>
+              <input
+                type="text"
+                maxLength={40}
+                placeholder="Optional"
+                value={newCourse.contactNumber}
+                onChange={(e) => setNewCourse({ ...newCourse, contactNumber: e.target.value })}
+                className={modalStyles.input}
+              />
+            </div>
+          </div>
+
+          <div className={modalStyles.field}>
+            <label className={modalStyles.label}>Course Image &amp; Syllabus PDF</label>
+            <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '0.65rem 0.85rem', fontSize: '0.78rem', color: '#475569' }}>
+              <div>Course image and syllabus PDF uploads are deferred to a later release. Default institutional domain artwork will be shown on public course pages.</div>
+              <input type="file" disabled className={modalStyles.file} style={{ marginTop: '0.45rem', opacity: 0.55 }} aria-label="Course image upload deferred" />
+            </div>
           </div>
 
           <div className={modalStyles.field}>
             <label className={modalStyles.label}>Short Description</label>
             <textarea
+              maxLength={2000}
               value={newCourse.shortDescription}
               onChange={(e) => setNewCourse({ ...newCourse, shortDescription: e.target.value })}
               className={modalStyles.textarea}
@@ -3342,50 +3090,125 @@ export default function Dashboard() {
         </div>
       )}
 
+      {/* Delete Course Confirmation (ADMIN ONLY) */}
+      {deletingCourse && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 10001, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div style={{ background: '#0F2252', padding: '1.75rem', borderRadius: '14px', maxWidth: '460px', width: '100%', color: '#FFF', border: '1px solid rgba(255,255,255,0.14)' }}>
+            <h4 style={{ marginTop: 0, marginBottom: '0.65rem' }}>Delete Course Permanently?</h4>
+            <p style={{ color: '#CBD5E1', fontSize: '0.88rem', lineHeight: 1.55, marginBottom: '0.75rem' }}>
+              You are about to delete <strong>{deletingCourse.title}</strong> (Code: <code>{deletingCourse.id}</code>).
+            </p>
+            <p style={{ color: '#FCA5A5', fontSize: '0.8rem', lineHeight: 1.45, marginBottom: '1rem' }}>
+              This permanently removes the course, curriculum modules, and outcomes from the Spring Boot database. This action cannot be undone.
+            </p>
+            {deleteCourseError && (
+              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', color: '#991B1B', padding: '0.6rem 0.85rem', borderRadius: '8px', fontSize: '0.82rem', marginBottom: '1rem' }}>
+                {deleteCourseError}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
+              <button
+                type="button"
+                disabled={deleteCourseSubmitting}
+                onClick={() => {
+                  if (!deleteCourseSubmitting) {
+                    setDeletingCourse(null);
+                    setDeleteCourseError('');
+                  }
+                }}
+                className="btn btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteCourseSubmitting}
+                onClick={handleConfirmDeleteCourse}
+                className="btn btn-primary"
+                style={{ background: '#DC2626', borderColor: '#DC2626' }}
+              >
+                {deleteCourseSubmitting ? 'Deleting Course...' : 'Delete Course'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ====================================================
           MODAL: EDIT COURSE (ADMIN ONLY - WHITE THEME)
          ==================================================== */}
       {editingCourse && (
         <AdminModal
           open={Boolean(editingCourse)}
-          onClose={() => setEditingCourse(null)}
+          onClose={() => {
+            if (!editSubmitting) {
+              setEditingCourse(null);
+              setConfirmStaleOverwrite(false);
+              setEditCourseError('');
+            }
+          }}
           title={`Edit Course: ${editingCourse.title || editingCourse.id}`}
           isEdit={true}
           onSubmit={handleUpdateCourse}
-          submitEditLabel={editSubmitting ? 'Saving Changes...' : 'Save Changes'}
+          error={editCourseError}
+          submitEditLabel={confirmStaleOverwrite ? 'Overwrite & Save Changes' : 'Save Changes'}
+          submittingLabel="Saving Changes..."
           submitting={editSubmitting}
           maxWidth="760px"
         >
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Title *</label>
-            <input
-              type="text"
-              required
-              placeholder="e.g. Applied Python Programming for Data Analytics"
-              value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
-              className={modalStyles.input}
-            />
+          <datalist id="admin-course-categories">
+            {adminCourseCategories.map((cat) => (
+              <option key={cat} value={cat} />
+            ))}
+          </datalist>
+
+          <div className={modalStyles.row2}>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Course Code / ID (Immutable)</label>
+              <input
+                type="text"
+                value={editingCourse.id}
+                disabled
+                readOnly
+                className={modalStyles.input}
+                style={{ background: '#F1F5F9', color: '#475569', fontWeight: 700, cursor: 'not-allowed' }}
+              />
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Course Title *</label>
+              <input
+                type="text"
+                required
+                maxLength={200}
+                placeholder="e.g. Applied Python Programming for Data Analytics"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                className={modalStyles.input}
+              />
+            </div>
           </div>
 
           <div className={modalStyles.row2}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Department</label>
+              <label className={modalStyles.label}>Department *</label>
               <select
                 value={editDomain}
                 onChange={(e) => setEditDomain(e.target.value)}
                 className={modalStyles.select}
               >
-                <option value={DOMAINS.TECHNOLOGY}>Technology</option>
-                <option value={DOMAINS.MANAGEMENT}>Management</option>
-                <option value={DOMAINS.LEADERSHIP}>Leadership & Personality</option>
+                <option value={COURSE_DOMAINS.TECHNOLOGY}>Technology</option>
+                <option value={COURSE_DOMAINS.MANAGEMENT}>Management</option>
+                <option value={COURSE_DOMAINS.LEADERSHIP}>Leadership &amp; Personality</option>
               </select>
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Category</label>
+              <label className={modalStyles.label}>Category *</label>
               <input
                 type="text"
-                placeholder="e.g. Industry 4.0 / Data Science"
+                required
+                maxLength={150}
+                list="admin-course-categories"
+                placeholder="e.g. Data Science & AI"
                 value={editCategory}
                 onChange={(e) => setEditCategory(e.target.value)}
                 className={modalStyles.input}
@@ -3393,148 +3216,127 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Image</label>
-            {editImageError && (
-              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', padding: '0.5rem 0.8rem', borderRadius: '8px', color: '#B91C1C', fontSize: '0.8rem', marginBottom: '0.5rem' }}>
-                {editImageError}
-              </div>
-            )}
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleEditCourseImageFileChange}
-              className={modalStyles.file}
-            />
-            {editImagePreview ? (
-              <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'flex-start', gap: '0.6rem' }}>
-                <img src={editImagePreview} alt="Course preview" className={modalStyles.preview} style={{ height: '72px', borderRadius: '8px', objectFit: 'cover' }} />
-                <span style={{ fontSize: '0.72rem', color: '#64748B' }}>Choose another image to replace this preview (JPG / PNG / WEBP).</span>
-              </div>
-            ) : (
-              <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
-                Optional. Upload a course image to replace the current thumbnail.
-              </span>
-            )}
-          </div>
-
-          <div className={modalStyles.field}>
-            <label className={modalStyles.label}>Course Syllabus (PDF)</label>
-            {editSyllabusError && (
-              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', padding: '0.5rem 0.8rem', borderRadius: '8px', color: '#B91C1C', fontSize: '0.8rem', marginBottom: '0.5rem' }}>
-                {editSyllabusError}
-              </div>
-            )}
-            {editSyllabusFile ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#F8FAFC', padding: '0.5rem 0.75rem', borderRadius: '8px', border: '1px solid #E2E8F0', marginBottom: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <span style={{ fontSize: '1.1rem' }}>📄</span>
-                  <div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#1E293B' }}>{editSyllabusFile.name} (New)</div>
-                    <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{(editSyllabusFile.size / (1024 * 1024)).toFixed(2)} MB</div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditSyllabusFile(null)}
-                  className="btn btn-ghost"
-                  style={{ color: '#DC2626', fontSize: '0.78rem', padding: '0.2rem 0.5rem' }}
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (editSyllabusInfo && !editSyllabusRemove) ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#F8FAFC', padding: '0.5rem 0.75rem', borderRadius: '8px', border: '1px solid #E2E8F0', marginBottom: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <span style={{ fontSize: '1.1rem' }}>📄</span>
-                  <div>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#1E293B' }}>{editSyllabusInfo.name || 'Current Syllabus.pdf'}</div>
-                    {editSyllabusInfo.size && (
-                      <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{(editSyllabusInfo.size / (1024 * 1024)).toFixed(2)} MB</div>
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditSyllabusRemove(true)}
-                  className="btn btn-ghost"
-                  style={{ color: '#DC2626', fontSize: '0.78rem', padding: '0.2rem 0.5rem' }}
-                >
-                  Remove
-                </button>
-              </div>
-            ) : null}
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={handleEditSyllabusFileChange}
-              className={modalStyles.file}
-            />
-            <span style={{ display: 'block', fontSize: '0.72rem', color: '#64748B', marginTop: '0.3rem' }}>
-              {editSyllabusInfo && !editSyllabusRemove
-                ? 'Upload a PDF to replace the current syllabus.'
-                : 'Upload the course syllabus as a PDF.'}
-            </span>
-          </div>
-
           <div className={modalStyles.row3}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Hours</label>
+              <label className={modalStyles.label}>Hours *</label>
               <input
                 type="number"
+                required
+                min={1}
+                step={1}
                 value={editHours}
                 onChange={(e) => setEditHours(e.target.value)}
                 className={modalStyles.input}
               />
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Price (₹)</label>
-              <input
-                type="number"
-                value={editPrice}
-                onChange={(e) => setEditPrice(e.target.value)}
-                className={modalStyles.input}
-              />
+              <label className={modalStyles.label}>Delivery Mode *</label>
+              <select
+                value={editMode}
+                onChange={(e) => setEditMode(e.target.value)}
+                className={modalStyles.select}
+              >
+                {COURSE_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {m.charAt(0).toUpperCase() + m.slice(1)}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Status</label>
+              <label className={modalStyles.label}>Status *</label>
               <select
                 value={editStatus}
                 onChange={(e) => setEditStatus(e.target.value)}
                 className={modalStyles.select}
               >
-                <option value={COURSE_STATUS.OPEN}>Open for Registration</option>
-                <option value={COURSE_STATUS.UPCOMING}>Upcoming</option>
-                <option value={COURSE_STATUS.CLOSED}>Registration Closed</option>
+                {ADMIN_COURSE_STATUSES.map((statusOption) => (
+                  <option key={statusOption} value={statusOption}>
+                    {statusOption}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
 
           <div className={modalStyles.row2}>
             <div className={modalStyles.field}>
-              <label className={modalStyles.label}>Registration Deadline</label>
-              <input
-                type="date"
-                value={editDeadline}
-                onChange={(e) => setEditDeadline(e.target.value)}
-                className={modalStyles.input}
-              />
-            </div>
-            <div className={modalStyles.field}>
               <label className={modalStyles.label}>Trainer / Faculty</label>
               <input
                 type="text"
+                maxLength={200}
                 placeholder="e.g. Dr. A. Sundaram"
                 value={editTrainer}
                 onChange={(e) => setEditTrainer(e.target.value)}
                 className={modalStyles.input}
               />
             </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Keywords (comma-separated)</label>
+              <input
+                type="text"
+                placeholder="e.g. Python, Analytics, Machine Learning"
+                value={editKeywordsText}
+                onChange={(e) => setEditKeywordsText(e.target.value)}
+                className={modalStyles.input}
+              />
+            </div>
+          </div>
+
+          <div className={modalStyles.row3}>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Name</label>
+              <input
+                type="text"
+                maxLength={150}
+                placeholder="Optional"
+                value={editContactPerson}
+                onChange={(e) => setEditContactPerson(e.target.value)}
+                className={modalStyles.input}
+              />
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Email</label>
+              <input
+                type="email"
+                maxLength={255}
+                placeholder="Optional"
+                value={editContactEmail}
+                onChange={(e) => setEditContactEmail(e.target.value)}
+                className={modalStyles.input}
+              />
+            </div>
+            <div className={modalStyles.field}>
+              <label className={modalStyles.label}>Coordinator Phone</label>
+              <input
+                type="text"
+                maxLength={40}
+                placeholder="Optional"
+                value={editContactNumber}
+                onChange={(e) => setEditContactNumber(e.target.value)}
+                className={modalStyles.input}
+              />
+            </div>
+          </div>
+
+          <div className={modalStyles.field}>
+            <label className={modalStyles.label}>Media, Syllabus &amp; Preserved Server Metadata</label>
+            <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '0.65rem 0.85rem', fontSize: '0.78rem', color: '#475569' }}>
+              <div>
+                <strong>Image:</strong> {editingCourse.image || 'Default institutional domain artwork'} &nbsp;•&nbsp;
+                <strong>Syllabus PDF:</strong> {editingCourse.syllabusPdf?.name || 'None'}
+              </div>
+              <div style={{ marginTop: '0.25rem' }}>
+                Media uploads are deferred. Existing image, PDF, pricing, dates, and batch sessions on the server are preserved automatically when saving.
+              </div>
+              <input type="file" disabled className={modalStyles.file} style={{ marginTop: '0.45rem', opacity: 0.55 }} aria-label="Course media upload deferred" />
+            </div>
           </div>
 
           <div className={modalStyles.field}>
             <label className={modalStyles.label}>Short Description</label>
             <textarea
+              maxLength={2000}
               value={editShortDescription}
               onChange={(e) => setEditShortDescription(e.target.value)}
               className={modalStyles.textarea}
